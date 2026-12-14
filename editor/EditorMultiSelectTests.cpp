@@ -7450,6 +7450,15 @@ bool VerifyLegacyPreservePixelArtJson(const std::filesystem::path &tmpDir)
            legacyPx.dialogParams.textureStyle == EditorAiTextureStyle::PixelArt;
 }
 
+bool VerifyGeminiReloadedConfigState(const EditorAiLocalConfig &cfg,
+                                     const EditorAiLocalConfig &reloaded)
+{
+    return reloaded == cfg && !reloaded.dialogParams.useReference &&
+           reloaded.dialogParams.pbrHeight != EditorAiPbrHeightParams{} &&
+           reloaded.dialogParams.pbrNormal != EditorAiPbrNormalParams{} &&
+           reloaded.dialogParams.pbrGloss != EditorAiPbrGlossParams{};
+}
+
 bool VerifyGeminiConfigRoundTrip()
 {
     ScopedTempTestDir tmp("qray_test_gemini_cfg");
@@ -7471,11 +7480,8 @@ bool VerifyGeminiConfigRoundTrip()
     const bool savedOk = SaveEditorAiLocalConfig(cfgPath, cfg, err);
 
     EditorAiLocalConfig reloaded;
-    const bool reloadOk = LoadEditorAiLocalConfig(cfgPath, reloaded, err) && reloaded == cfg &&
-                          !reloaded.dialogParams.useReference &&
-                          reloaded.dialogParams.pbrHeight != EditorAiPbrHeightParams{} &&
-                          reloaded.dialogParams.pbrNormal != EditorAiPbrNormalParams{} &&
-                          reloaded.dialogParams.pbrGloss != EditorAiPbrGlossParams{};
+    const bool reloadOk = LoadEditorAiLocalConfig(cfgPath, reloaded, err) &&
+                          VerifyGeminiReloadedConfigState(cfg, reloaded);
     const bool keyPreserveOk = VerifyGeminiKeyOnlyPreservation(cfgPath, cfg);
     if (!Check(VerifyLegacyPreservePixelArtJson(tmp.dir),
                "Legacy preserve_pixel_art JSON migration failed"))
@@ -8776,19 +8782,37 @@ bool VerifyMultiStripCalibrationAndFourCornerNormals()
            Check(centerPreserved, "Live 3x3 seam preview compositor check failed");
 }
 
-bool VerifyGeminiTargetDimensionsAndPrompts()
+bool VerifyGeminiTargetAspectDimensions()
 {
-    uint32_t w = 0u;
-    uint32_t h = 0u;
-    ComputeEditorAiGeminiTargetDimensions(64u, 64u, "1K", w, h);
-    bool dimsOk = (w == 1024u && h == 1024u);
-    ComputeEditorAiGeminiTargetDimensions(128u, 64u, "1K", w, h);
-    dimsOk &= (w == 1024u && h == 512u);
-    ComputeEditorAiGeminiTargetDimensions(64u, 128u, "2K", w, h);
-    dimsOk &= (w == 1024u && h == 2048u);
-    ComputeEditorAiGeminiTargetDimensions(0u, 0u, "2K", w, h);
-    dimsOk &= (w == 2048u && h == 2048u);
+    struct DimExpectation
+    {
+        uint32_t srcW = 0u;
+        uint32_t srcH = 0u;
+        const char *sizeTag = "1K";
+        uint32_t expW = 0u;
+        uint32_t expH = 0u;
+    };
+    static constexpr DimExpectation kCases[] = {
+        { 64u, 64u, "1K", 1024u, 1024u },
+        { 128u, 64u, "1K", 1024u, 512u },
+        { 64u, 128u, "2K", 1024u, 2048u },
+        { 0u, 0u, "2K", 2048u, 2048u },
+    };
+    for (const DimExpectation &c : kCases)
+    {
+        uint32_t w = 0u;
+        uint32_t h = 0u;
+        ComputeEditorAiGeminiTargetDimensions(c.srcW, c.srcH, c.sizeTag, w, h);
+        if (w != c.expW || h != c.expH)
+        {
+            return Check(false, "ComputeEditorAiGeminiTargetDimensions aspect/size check failed");
+        }
+    }
+    return true;
+}
 
+bool VerifyGeminiNoRefPrompts()
+{
     EditorAiInferenceRequest req;
     req.provider = EditorAiProvider::GeminiApi;
     req.mapKind = EditorAiMapKind::Upscale;
@@ -8828,9 +8852,13 @@ bool VerifyGeminiTargetDimensionsAndPrompts()
         nbPrompt.find("neutral gray center gap") != std::string::npos &&
         nbPrompt.find("synthesize a seamless new center panel") != std::string::npos;
 
-    return Check(dimsOk, "ComputeEditorAiGeminiTargetDimensions aspect/size check failed") &&
-           Check(pureOk && pixelOk && s1Ok && s2Ok && nbOk,
+    return Check(pureOk && pixelOk && s1Ok && s2Ok && nbOk,
                  "Gemini Upscale or Generate useReference=false prompt check failed");
+}
+
+bool VerifyGeminiTargetDimensionsAndPrompts()
+{
+    return VerifyGeminiTargetAspectDimensions() && VerifyGeminiNoRefPrompts();
 }
 
 struct NoRefGeminiCapture
@@ -8895,37 +8923,55 @@ bool VerifyGeminiNoRefGuardrails(const EditorAiGeminiTransportFn &transport)
                  "useReference=false guardrails for PBR Fusion / Local GGUF failed");
 }
 
-bool VerifyGeminiNoRefInferenceAndGuardrails()
+EditorAiInferenceRequest MakeBaseNoRefUpscaleReq(uint32_t w, uint32_t h, const char *sizeTag)
 {
-    const std::string respJson = MakeSyntheticGeminiImageJson(128u, 128u, false);
-    NoRefGeminiCapture cap;
-    const EditorAiGeminiTransportFn transport = MakeNoRefGeminiMockTransport(respJson, cap);
+    EditorAiInferenceRequest req;
+    req.provider = EditorAiProvider::GeminiApi;
+    req.mapKind = EditorAiMapKind::Upscale;
+    req.useReference = false;
+    req.width = w;
+    req.height = h;
+    req.geminiApiKey = "test-secret-key";
+    req.geminiModel = "gemini-nano-banana-3";
+    req.geminiImageSize = sizeTag;
+    req.userPrompt = "rusted bolted steel floor";
+    return req;
+}
 
-    EditorAiInferenceRequest req1k;
-    req1k.provider = EditorAiProvider::GeminiApi;
-    req1k.mapKind = EditorAiMapKind::Upscale;
-    req1k.useReference = false;
-    req1k.width = 128u;
-    req1k.height = 64u;
-    req1k.geminiApiKey = "test-secret-key";
-    req1k.geminiModel = "gemini-nano-banana-3";
-    req1k.geminiImageSize = "1K";
-    req1k.userPrompt = "rusted bolted steel floor";
-    const EditorAiInferenceResult res1k = RunEditorAiGeminiInferenceWithTransport(req1k, transport);
-    const bool pure1kOk = res1k.ok && cap.validJson && cap.imageCount == 0u && cap.hasAspect169 &&
-                          cap.hasSize1K && res1k.outputWidth == 1024u && res1k.outputHeight == 512u;
+bool VerifyGeminiNoRefPureCases(const EditorAiGeminiTransportFn &transport, NoRefGeminiCapture &cap)
+{
+    struct PureCase
+    {
+        uint32_t srcW = 0u;
+        uint32_t srcH = 0u;
+        const char *sizeTag = "1K";
+        uint32_t expW = 0u;
+        uint32_t expH = 0u;
+        bool exp169 = false;
+    };
+    static constexpr PureCase kCases[] = {
+        { 128u, 64u, "1K", 1024u, 512u, true },
+        { 64u, 64u, "2K", 2048u, 2048u, false },
+    };
+    for (const PureCase &c : kCases)
+    {
+        const EditorAiInferenceRequest req = MakeBaseNoRefUpscaleReq(c.srcW, c.srcH, c.sizeTag);
+        const EditorAiInferenceResult res = RunEditorAiGeminiInferenceWithTransport(req, transport);
+        const bool aspectOk = c.exp169 ? cap.hasAspect169 : cap.hasAspect11;
+        const bool sizeOk = (std::string(c.sizeTag) == "2K") ? cap.hasSize2K : cap.hasSize1K;
+        if (!res.ok || !cap.validJson || cap.imageCount != 0u || !aspectOk || !sizeOk ||
+            res.outputWidth != c.expW || res.outputHeight != c.expH)
+        {
+            return Check(false, "Gemini pure useReference=false 1K/2K inference check failed");
+        }
+    }
+    return true;
+}
 
-    EditorAiInferenceRequest req2k = req1k;
-    req2k.width = 64u;
-    req2k.height = 64u;
-    req2k.geminiImageSize = "2K";
-    const EditorAiInferenceResult res2k = RunEditorAiGeminiInferenceWithTransport(req2k, transport);
-    const bool pure2kOk = res2k.ok && cap.imageCount == 0u && cap.hasAspect11 && cap.hasSize2K &&
-                          res2k.outputWidth == 2048u && res2k.outputHeight == 2048u;
-
-    EditorAiInferenceRequest styleReq = req1k;
-    styleReq.width = 64u;
-    styleReq.height = 64u;
+bool VerifyGeminiNoRefWithRefsCases(const EditorAiGeminiTransportFn &transport,
+                                    NoRefGeminiCapture &cap)
+{
+    EditorAiInferenceRequest styleReq = MakeBaseNoRefUpscaleReq(64u, 64u, "1K");
     styleReq.styleRefs.push_back(MakeNamedRefBufferTest("style_a", 120u));
     styleReq.styleRefs.push_back(MakeNamedRefBufferTest("style_b", 150u));
     const EditorAiInferenceResult styleRes =
@@ -8933,9 +8979,7 @@ bool VerifyGeminiNoRefInferenceAndGuardrails()
     const bool styleOk = styleRes.ok && cap.imageCount == 2u && styleRes.outputWidth == 1024u &&
                          styleRes.outputHeight == 1024u;
 
-    EditorAiInferenceRequest nbReq = req1k;
-    nbReq.width = 64u;
-    nbReq.height = 64u;
+    EditorAiInferenceRequest nbReq = MakeBaseNoRefUpscaleReq(64u, 64u, "1K");
     nbReq.neighborGrid[kEditorAiGridLeft] = MakeNamedRefBufferTest("left_mat", 180u);
     nbReq.neighborGrid[kEditorAiGridRight] = MakeNamedRefBufferTest("right_mat", 200u);
     const EditorAiInferenceResult nbRes = RunEditorAiGeminiInferenceWithTransport(nbReq, transport);
@@ -8951,11 +8995,19 @@ bool VerifyGeminiNoRefInferenceAndGuardrails()
     uint32_t adjW = 0u;
     uint32_t adjH = 0u;
     ApplyEditorUpscaleAdjustments(adjIn, adjParams, adjOut, adjW, adjH);
-    const bool adjOk =
-        (adjW == 1024u && adjH == 1024u && adjOut.size() == size_t(1024u) * 1024u * 4u);
+    const bool adjOk = (adjW == 1024u && adjH == 1024u &&
+                        adjOut.size() == size_t(1024u) * 1024u * 4u);
+    return Check(styleOk && nbOk && adjOk,
+                 "Gemini Upscale or Generate useReference=false ref/adjustments check failed");
+}
 
-    return Check(pure1kOk && pure2kOk && styleOk && nbOk && adjOk,
-                 "Gemini Upscale or Generate useReference=false inference verification failed") &&
+bool VerifyGeminiNoRefInferenceAndGuardrails()
+{
+    const std::string respJson = MakeSyntheticGeminiImageJson(128u, 128u, false);
+    NoRefGeminiCapture cap;
+    const EditorAiGeminiTransportFn transport = MakeNoRefGeminiMockTransport(respJson, cap);
+    return VerifyGeminiNoRefPureCases(transport, cap) &&
+           VerifyGeminiNoRefWithRefsCases(transport, cap) &&
            VerifyGeminiNoRefGuardrails(transport);
 }
 

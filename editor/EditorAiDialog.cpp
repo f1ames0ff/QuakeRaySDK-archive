@@ -2165,6 +2165,29 @@ void DrawGeminiModelAndSizeRow(EditorAiDialogState &state, const AiFormGrid &g)
     }
 }
 
+void DrawGeminiPromptStatusHints(const EditorAiDialogState &state, const AiFormGrid &g)
+{
+    if (IsTabGeneratingWithoutReference(state, state.activeTab) && state.promptBuf[0] == '\0' &&
+        !HasAnyAssignedRefName(state))
+    {
+        ImGui::SetCursorPosX(g.startX + g.labelW);
+        ImGui::PushTextWrapPos(g.startX + g.availW);
+        ImGui::TextDisabled("Reference is off: describe the texture to generate from scratch.");
+        ImGui::PopTextWrapPos();
+    }
+
+    if (ResolveEffectiveGeminiApiKey(state.localConfig).empty())
+    {
+        ImGui::SetCursorPosX(g.startX + g.labelW);
+        ImGui::PushTextWrapPos(g.startX + g.availW);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.72f, 0.28f, 1.0f));
+        ImGui::TextUnformatted(
+            "Gemini API key not configured. Set it in System -> AI Providers -> Google Gemini (or GEMINI_API_KEY).");
+        ImGui::PopStyleColor();
+        ImGui::PopTextWrapPos();
+    }
+}
+
 void DrawGeminiPromptControls(EditorAiDialogState &state, const AiFormGrid &g)
 {
     const std::vector<EditorAiPromptPreset> &presets = GetEditorAiPromptPresets();
@@ -2247,25 +2270,7 @@ void DrawGeminiPromptControls(EditorAiDialogState &state, const AiFormGrid &g)
         PersistDialogParamsQuietly(state);
     }
 
-    if (IsTabGeneratingWithoutReference(state, state.activeTab) && state.promptBuf[0] == '\0' &&
-        !HasAnyAssignedRefName(state))
-    {
-        ImGui::SetCursorPosX(g.startX + g.labelW);
-        ImGui::PushTextWrapPos(g.startX + g.availW);
-        ImGui::TextDisabled("Reference is off: describe the texture to generate from scratch.");
-        ImGui::PopTextWrapPos();
-    }
-
-    if (ResolveEffectiveGeminiApiKey(state.localConfig).empty())
-    {
-        ImGui::SetCursorPosX(g.startX + g.labelW);
-        ImGui::PushTextWrapPos(g.startX + g.availW);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.72f, 0.28f, 1.0f));
-        ImGui::TextUnformatted(
-            "Gemini API key not configured. Set it in System -> AI Providers -> Google Gemini (or GEMINI_API_KEY).");
-        ImGui::PopStyleColor();
-        ImGui::PopTextWrapPos();
-    }
+    DrawGeminiPromptStatusHints(state, g);
 }
 
 bool ContainsAsciiCaseInsensitive(std::string_view haystack, std::string_view needle)
@@ -3361,6 +3366,46 @@ void ApplyPbrFusionCloudGlossWorkerResult(AiTabData &tab, EditorAiInferenceResul
     }
 }
 
+void ApplyCompletedWorkerResultToTab(QrInstance instance, EditorAiDialogState &state,
+                                     EditorAiInferenceResult &res)
+{
+    const int tabIdx = std::clamp(state.workerTargetTab, 0, kTabCount - 1);
+    AiTabData &tab = state.tabs[size_t(tabIdx)];
+    tab.rawTexW = res.outputWidth > 0u ? res.outputWidth : state.width;
+    tab.rawTexH = res.outputHeight > 0u ? res.outputHeight : state.height;
+    tab.providerBadge = std::move(res.providerLabel);
+    tab.generatedWithoutReference = (tabIdx == kTabUpscale) && !state.workerUsedReference;
+    if (tab.generatedWithoutReference)
+    {
+        tab.viewMode = 0;
+    }
+    tab.hasGeneratedOnce = true;
+    tab.hasResult = true;
+    tab.appliedRelPath.clear();
+
+    if (tabIdx == kTabPbrFusion)
+    {
+        const bool glossOnly = res.rawHeight.empty() && !res.rawColorRgba.empty();
+        const uint8_t prevMask = tab.generatedCardinalMask;
+        tab.generatedCardinalMask = res.activeCardinalMask;
+        if (!res.rawHeight.empty())
+        {
+            ApplyPbrFusionHeightWorkerResult(tab, res, prevMask);
+        }
+        else if (glossOnly)
+        {
+            ApplyPbrFusionCloudGlossWorkerResult(tab, res);
+        }
+        RecomputePbrReferenceCalibrationsForState(state, glossOnly);
+    }
+    else
+    {
+        tab.rawHeight = std::move(res.rawHeight);
+        tab.rawColorRgba = std::move(res.rawColorRgba);
+    }
+    RebuildTabResultAndPreview(instance, state, tabIdx);
+}
+
 void PollGenerationWorkerCompletion(QrInstance instance, EditorAiDialogState &state)
 {
     if (!state.generating || !state.workerDone.load(std::memory_order_acquire))
@@ -3392,45 +3437,7 @@ void PollGenerationWorkerCompletion(QrInstance instance, EditorAiDialogState &st
             res.errorMessage.empty() ? "AI worker inference failed." : res.errorMessage;
         return;
     }
-
-    const int tabIdx = std::clamp(state.workerTargetTab, 0, kTabCount - 1);
-    AiTabData &tab = state.tabs[size_t(tabIdx)];
-    tab.rawTexW = res.outputWidth > 0u ? res.outputWidth : state.width;
-    tab.rawTexH = res.outputHeight > 0u ? res.outputHeight : state.height;
-    tab.providerBadge = std::move(res.providerLabel);
-    const bool glossOnly =
-        (tabIdx == kTabPbrFusion) && res.rawHeight.empty() && !res.rawColorRgba.empty();
-    tab.generatedWithoutReference = (tabIdx == kTabUpscale) && !state.workerUsedReference;
-    if (tab.generatedWithoutReference)
-    {
-        tab.viewMode = 0;
-    }
-    if (tabIdx == kTabPbrFusion)
-    {
-        const uint8_t prevMask = tab.generatedCardinalMask;
-        tab.generatedCardinalMask = res.activeCardinalMask;
-        if (!res.rawHeight.empty())
-        {
-            ApplyPbrFusionHeightWorkerResult(tab, res, prevMask);
-        }
-        else if (!res.rawColorRgba.empty())
-        {
-            ApplyPbrFusionCloudGlossWorkerResult(tab, res);
-        }
-    }
-    else
-    {
-        tab.rawHeight = std::move(res.rawHeight);
-        tab.rawColorRgba = std::move(res.rawColorRgba);
-    }
-    tab.hasGeneratedOnce = true;
-    tab.hasResult = true;
-    tab.appliedRelPath.clear();
-    if (tabIdx == kTabPbrFusion)
-    {
-        RecomputePbrReferenceCalibrationsForState(state, glossOnly);
-    }
-    RebuildTabResultAndPreview(instance, state, tabIdx);
+    ApplyCompletedWorkerResultToTab(instance, state, res);
 }
 
 void PollModelDownloadCompletion(EditorAiDialogState &state)
