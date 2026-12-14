@@ -2294,6 +2294,29 @@ void NvrhiFrameSkeleton::RecordGpuParticleAccelStructFinalization(nvrhi::IComman
     }
 }
 
+void NvrhiFrameSkeleton::UploadUniformAndRecordPreprocess(nvrhi::ICommandList *commandList,
+                                                          uint32_t frameIndex,
+                                                          const SkyFrameInputs &sky,
+                                                          bool tracedFrame,
+                                                          bool resetHistory)
+{
+    if (sky.uniform == nullptr || worldUniformBuffer == nullptr)
+    {
+        return;
+    }
+
+    const bool hostWantsGlassParticles = sky.uniform->GetData()->glassParticles != 0u;
+    PatchUniformBeforeUpload(sky.uniform->GetData(), accelStructs, rtDirectPass,
+                             frameIndex, tracedFrame, resetHistory);
+    rhi::writeBuffer(commandList, worldUniformBuffer, sky.uniform->GetData(), sizeof(ShGlobalUniform));
+    RecordTracedPreprocessAndStains(commandList, frameIndex, sky, tracedFrame);
+    if (tracedFrame)
+    {
+        RecordGpuParticleAccelStructFinalization(
+            commandList, frameIndex, sky, hostWantsGlassParticles);
+    }
+}
+
 namespace
 {
 
@@ -4085,33 +4108,9 @@ bool NvrhiFrameSkeleton::Render(const Swapchain *pSwapchain, uint32_t frameIndex
     // in its own TLAS order right after the build, and they are patched into the CPU copy here,
     // before it is uploaded - the host's PrepareForBuildingTLAS fills only the static prefix of the
     // engine's own list. A frame whose build produced no instance list leaves the CPU copy alone.
-    if (sky.uniform != nullptr && worldUniformBuffer != nullptr)
-    {
-        const bool hostWantsGlassParticles = sky.uniform->GetData()->glassParticles != 0u;
-        PatchUniformBeforeUpload(sky.uniform->GetData(), accelStructs, rtDirectPass,
-                                 frameIndex, tracedFrame, resetHistory);
-
-        // A4.5: fltEnable is no longer forced - the engine's cvar-driven value selects the
-        // denoiser, and the traced branch below derives `filterEnabled` from the same bytes it
-        // uploads here, so the chain the module records and the gradient the raygens read always
-        // agree.
-
-        rhi::writeBuffer(commandList, worldUniformBuffer, sky.uniform->GetData(), sizeof(ShGlobalUniform));
-
-        // The dynamic geometry's shading normals (see RhiAccelStructs::RecordVertexPreprocessing):
-        // the engine's own preprocessing pass writes the engine's dynamic buffers, which the RHI
-        // trace never reads, so the module runs the same shader over its per-slot copies - the very
-        // bytes the TLAS and the traced passes below use. The call has to follow the uniform upload
-        // just above: the pass reads the per-instance geometry ranges out of that uniform, and this
-        // frame's ranges are what the patch above wrote into it. Only the traced modes need it; the
-        // raster chain has no consumer of a normal.
-        RecordTracedPreprocessAndStains(commandList, frameIndex, sky, tracedFrame);
-        if (tracedFrame)
-        {
-            RecordGpuParticleAccelStructFinalization(
-                commandList, frameIndex, sky, hostWantsGlassParticles);
-        }
-    }
+    // A4.5 / dynamic preprocessing: patch the per-frame instance ranges, upload the uniform,
+    // preprocess dynamic shading normals/stains, and finalize GPU-particle BLAS/TLAS for traced modes.
+    UploadUniformAndRecordPreprocess(commandList, frameIndex, sky, tracedFrame, resetHistory);
 
     nvrhi::ITexture *uiTarget = sky.renderUiOnly ? PrepareUiTarget(frameIndex, sky) : nullptr;
     EndGpuPass(commandList, frameIndex, GPU_PASS_SETUP);

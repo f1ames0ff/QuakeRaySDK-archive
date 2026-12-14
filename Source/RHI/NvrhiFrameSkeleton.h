@@ -894,6 +894,8 @@ private:
                                      const SkyFrameInputs &sky, bool tracedFrame);
     void RecordGpuParticleAccelStructFinalization(nvrhi::ICommandList *commandList, uint32_t frameIndex,
                                                   const SkyFrameInputs &sky, bool hostWantsGlassParticles);
+    void UploadUniformAndRecordPreprocess(nvrhi::ICommandList *commandList, uint32_t frameIndex,
+                                          const SkyFrameInputs &sky, bool tracedFrame, bool resetHistory);
     void RecordLiquidWaveUpdate(nvrhi::ICommandList *commandList, uint32_t frameIndex,
                                 const SkyFrameInputs &sky, bool tracedFrame);
     void RecordSurfaceStainUpdate(nvrhi::ICommandList *commandList, uint32_t frameIndex,
