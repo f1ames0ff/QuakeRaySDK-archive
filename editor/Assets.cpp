@@ -1655,7 +1655,7 @@ std::string FindSteamAppDirectory(uint32_t appId, const char *fallbackInstallDir
 
 std::string SelectQuakeGameDirectoryFromRoot(const std::string &quakeRoot)
 {
-    const std::string normalizedRoot = NormalizeExistingDirectory(quakeRoot);
+    std::string normalizedRoot = NormalizeExistingDirectory(quakeRoot);
     if (normalizedRoot.empty())
     {
         return {};
