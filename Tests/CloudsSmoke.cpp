@@ -3286,8 +3286,12 @@ void CheckCloudsAndCirrusCoverHighHdrSun(nvrhi::IDevice *device,
     const auto cirrusEnv = ReadCube(device, sky.GetEnvironmentTexture(), 0, 0);
 
     const uint32_t side = qray::RhiProceduralSkyPass::CUBEMAP_SIZE;
-    uint32_t bestX = side / 2u;
-    uint32_t bestY = side / 2u;
+    struct PixelCoord
+    {
+        uint32_t x;
+        uint32_t y;
+    };
+    PixelCoord best{ side / 2u, side / 2u };
     float minEnvAlpha = 1.0f;
     const size_t faceBase = size_t(4) * side * side;
     for (uint32_t y = 128u; y < side - 128u; ++y)
@@ -3298,15 +3302,14 @@ void CheckCloudsAndCirrusCoverHighHdrSun(nvrhi::IDevice *device,
             if (a < minEnvAlpha)
             {
                 minEnvAlpha = a;
-                bestX = x;
-                bestY = y;
+                best = { x, y };
             }
         }
     }
     Require(minEnvAlpha < 0.35f, "dense cirrus setup produced no opaque zenith wisp");
 
-    const float ndcX = ((float(bestX) + 0.5f) / float(side)) * 2.0f - 1.0f;
-    const float ndcY = ((float(bestY) + 0.5f) / float(side)) * 2.0f - 1.0f;
+    const float ndcX = ((float(best.x) + 0.5f) / float(side)) * 2.0f - 1.0f;
+    const float ndcY = ((float(best.y) + 0.5f) / float(side)) * 2.0f - 1.0f;
     float aimDir[3] = {
         ndcX * cirrusNoSun.faceBasis[12][0] - ndcY * cirrusNoSun.faceBasis[13][0] + cirrusNoSun.faceBasis[14][0],
         ndcX * cirrusNoSun.faceBasis[12][1] - ndcY * cirrusNoSun.faceBasis[13][1] + cirrusNoSun.faceBasis[14][1],
@@ -3329,7 +3332,7 @@ void CheckCloudsAndCirrusCoverHighHdrSun(nvrhi::IDevice *device,
     sky.Render(frames.GetCommandList(0), 0, cirrusSun);
     frames.EndSlot(0);
     const auto cirrusCube = ReadCube(device, sky.GetCubemapTexture(), 0, 0);
-    const size_t bestIdx = (faceBase + size_t(bestY) * side + bestX) * 4u;
+    const size_t bestIdx = (faceBase + size_t(best.y) * side + best.x) * 4u;
     const float cirrusSunAdded = cirrusCube[bestIdx] - cirrusAimBgCube[bestIdx];
     Require(cirrusSunAdded < 2.0f, "cirrus layer failed to cover the 120-HDR sun disc");
 
