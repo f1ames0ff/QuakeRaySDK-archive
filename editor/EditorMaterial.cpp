@@ -887,6 +887,31 @@ float ApplyUpperCoverTransmittance(const BakeEmissionInputs &inputs, uint32_t x,
     return emission;
 }
 
+float ComputeUniformBakeEmissionValue(const BakeEmissionInputs &inputs)
+{
+    if (!(inputs.emissiveFactor > 0.0f))
+    {
+        return 0.0f;
+    }
+    return inputs.uniformScaleByFactor ? std::min(1.0f, inputs.emissiveFactor) : 1.0f;
+}
+
+float SampleAlbedosFullbrightEmission(const BakeEmissionInputs &inputs, uint32_t x, uint32_t y)
+{
+    const EditorTexture *tex = inputs.albedoTexture;
+    if (tex == nullptr || !tex->defaultEmissiveTexture.empty() || tex->fullbright.empty() ||
+        tex->width == 0 || tex->height == 0)
+    {
+        return 0.0f;
+    }
+    const uint32_t fx = uint32_t(uint64_t(x) * tex->width / inputs.targetWidth) % tex->width;
+    const uint32_t fy = uint32_t(uint64_t(y) * tex->height / inputs.targetHeight) % tex->height;
+    const float fbScale =
+        inputs.fullbrightUnscaled ? (inputs.emissiveFactor > 0.0f ? 1.0f : 0.0f)
+                                  : inputs.emissiveFactor;
+    return (tex->fullbright[size_t(fy) * tex->width + fx] / 255.0f) * fbScale;
+}
+
 // Samples per-pixel emission and blend mode, merging any Quake fullbright mask over explicit
 // luma textures or synthesized colour blocks as in gl_texmgr.c.
 float SampleBakeEmission(const BakeEmissionInputs &inputs, uint32_t x, uint32_t y,
@@ -910,12 +935,7 @@ float SampleBakeEmission(const BakeEmissionInputs &inputs, uint32_t x, uint32_t 
     }
     if (inputs.uniformEmissive)
     {
-        const float uniformVal =
-            inputs.emissiveFactor > 0.0f
-                ? (inputs.uniformScaleByFactor ? std::min(1.0f, inputs.emissiveFactor) : 1.0f)
-                : 0.0f;
-        outBlend = inputs.blendCode;
-        return ApplyUpperCoverTransmittance(inputs, x, y, uniformVal);
+        return ApplyUpperCoverTransmittance(inputs, x, y, ComputeUniformBakeEmissionValue(inputs));
     }
     if (!inputs.colorEmission.empty() && inputs.maskWidth > 0 && inputs.maskHeight > 0)
     {
@@ -927,28 +947,11 @@ float SampleBakeEmission(const BakeEmissionInputs &inputs, uint32_t x, uint32_t 
         emission = inputs.colorEmission[pixel];
         outBlend = inputs.colorBlend[pixel];
     }
-    if (inputs.albedoTexture != nullptr &&
-        inputs.albedoTexture->defaultEmissiveTexture.empty() &&
-        !inputs.albedoTexture->fullbright.empty() && inputs.albedoTexture->width > 0 &&
-        inputs.albedoTexture->height > 0)
+    const float fullbright = SampleAlbedosFullbrightEmission(inputs, x, y);
+    if (fullbright > emission)
     {
-        const uint32_t fx = uint32_t(uint64_t(x) * inputs.albedoTexture->width / inputs.targetWidth) %
-                            inputs.albedoTexture->width;
-        const uint32_t fy = uint32_t(uint64_t(y) * inputs.albedoTexture->height / inputs.targetHeight) %
-                            inputs.albedoTexture->height;
-        const float fbScale =
-            inputs.fullbrightUnscaled ? (inputs.emissiveFactor > 0.0f ? 1.0f : 0.0f)
-                                      : inputs.emissiveFactor;
-        const float fullbright =
-            (inputs.albedoTexture->fullbright[size_t(fy) * inputs.albedoTexture->width + fx] /
-             255.0f) *
-            fbScale;
-
-        if (fullbright > emission)
-        {
-            emission = fullbright;
-            outBlend = inputs.blendCode;
-        }
+        emission = fullbright;
+        outBlend = inputs.blendCode;
     }
 
     return ApplyUpperCoverTransmittance(inputs, x, y, emission);
@@ -2573,6 +2576,27 @@ void PopulateBakeFeatureFlags(
     out.heightTex = (!out.glass && !out.needsSss) ? resolveTexture(params.heightTexture) : -1;
 }
 
+BakeNeedFlags BuildNeedFlagsForContext(const EditorMaterialParams &params,
+                                       const BakeResolvedContext &out, bool paintsOverlay)
+{
+    const bool uniformEmissiveForRaster =
+        out.uniformEmissive && params.forceRasterize && params.emissiveFactor > 0.0f;
+    return BakeNeedFlags{ out.gloss,
+                          out.normal >= 0,
+                          out.heightTex,
+                          out.emissive,
+                          out.passesLight,
+                          ShouldBlendEmission(params),
+                          params.glossEnabled && params.metalnessFromNormalAlpha,
+                          out.masksEmission,
+                          out.masksGloss,
+                          paintsOverlay,
+                          NeedsFullbrightBake(out.albedoTex, params),
+                          out.needsSss,
+                          out.neutralMirrorAlbedo,
+                          uniformEmissiveForRaster };
+}
+
 bool ResolveBakeContext(const std::string &name, const EditorMaterialParams &params,
                         const EditorScene &scene,
                         const std::function<int32_t(const std::string &)> &resolveTexture,
@@ -2599,23 +2623,7 @@ bool ResolveBakeContext(const std::string &name, const EditorMaterialParams &par
     const bool paintsOverlay = out.overlayImage.Valid() && !out.glass;
     PopulateBakeFeatureFlags(params, resolveTexture, out);
 
-    const bool uniformEmissiveForRaster =
-        out.uniformEmissive && params.forceRasterize && params.emissiveFactor > 0.0f;
-    const BakeNeedFlags needFlags{ out.gloss,
-                                   out.normal >= 0,
-                                   out.heightTex,
-                                   out.emissive,
-                                   out.passesLight,
-                                   ShouldBlendEmission(params),
-                                   params.glossEnabled && params.metalnessFromNormalAlpha,
-                                   out.masksEmission,
-                                   out.masksGloss,
-                                   paintsOverlay,
-                                   NeedsFullbrightBake(out.albedoTex, params),
-                                   out.needsSss,
-                                   out.neutralMirrorAlbedo,
-                                   uniformEmissiveForRaster };
-    if (!NeedsMaterialBake(needFlags))
+    if (!NeedsMaterialBake(BuildNeedFlagsForContext(params, out, paintsOverlay)))
     {
         return false;
     }
@@ -2766,6 +2774,26 @@ void RasterizeMaterialBakePixels(const EditorMaterialParams &params, const BakeR
     emissAccum.mean *= double(ctx.underlayOpenFraction);
 }
 
+float ResolveBakeKeyEmission(const BakeResolvedContext &ctx)
+{
+    if (ctx.uniformEmissive)
+    {
+        return ctx.uniformScaleByFactor ? std::clamp(ctx.emission, 0.0f, 1.0f)
+                                        : (ctx.emission > 0.0f ? 1.0f : 0.0f);
+    }
+    if (ctx.activeFullbright && ctx.fullbrightUnscaled)
+    {
+        return ctx.emission > 0.0f ? 1.0f : 0.0f;
+    }
+    return ctx.emission;
+}
+
+bool HasBakeEmissiveSource(const BakeResolvedContext &ctx, bool hasColorEmission)
+{
+    return ctx.emissiveImage.Valid() || hasColorEmission || ctx.activeFullbright ||
+           (ctx.uniformEmissive && ctx.emission > 0.0f);
+}
+
 } // namespace
 
 QrMaterial EditorMaterialBakes::Get(QrInstance instance, const std::string &name,
@@ -2810,19 +2838,7 @@ QrMaterial EditorMaterialBakes::Get(QrInstance instance, const std::string &name
     key.neutralMirrorAlbedo = ctx.neutralMirrorAlbedo;
     key.roughness = ctx.roughness;
     key.metallic = ctx.metallic;
-    if (ctx.uniformEmissive)
-    {
-        key.emission = ctx.uniformScaleByFactor ? std::clamp(ctx.emission, 0.0f, 1.0f)
-                                                : (ctx.emission > 0.0f ? 1.0f : 0.0f);
-    }
-    else if (ctx.activeFullbright && ctx.fullbrightUnscaled)
-    {
-        key.emission = ctx.emission > 0.0f ? 1.0f : 0.0f;
-    }
-    else
-    {
-        key.emission = ctx.emission;
-    }
+    key.emission = ResolveBakeKeyEmission(ctx);
 
     for (Entry &entry : m_entries)
     {
@@ -2862,11 +2878,9 @@ QrMaterial EditorMaterialBakes::Get(QrInstance instance, const std::string &name
     }
 
     const size_t pixels = size_t(ctx.targetWidth) * size_t(ctx.targetHeight);
-    const bool hasEmissiveSource = ctx.emissiveImage.Valid() || hasColorEmission ||
-                                   ctx.activeFullbright ||
-                                   (ctx.uniformEmissive && ctx.emission > 0.0f);
     const bool emissionValid = IsBakeEmissionValid(
-        key.enabled && params.emissiveEnabled, hasEmissiveSource, emissAccum.meanBase);
+        key.enabled && params.emissiveEnabled, HasBakeEmissiveSource(ctx, hasColorEmission),
+        emissAccum.meanBase);
     const EditorMaterialEmission emissionInfo = BuildBakeEmissionSummary(
         emissionValid, ctx.uniformEmissive, pixels, ctx.targetWidth, ctx.targetHeight, emissAccum);
 

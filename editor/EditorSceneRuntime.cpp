@@ -1453,6 +1453,50 @@ QrMaterial EditorSceneRuntime::SurfaceMaterialWithOverride(QrInstance instance,
     return SurfaceMaterial(surface, fallbackMaterial);
 }
 
+void EditorSceneRuntime::ResolveUnbakedDynamicMaterial(QrInstance instance,
+                                                       const EditorAssetSource &assets,
+                                                       const std::string &shaderName,
+                                                       EditorDynamicMaterialResult &result)
+{
+    int32_t albedoIdx = -1;
+    if (!result.params.baseTexture.empty())
+    {
+        albedoIdx = ResolveOrLoadTexture(instance, assets, result.params.baseTexture);
+        if (albedoIdx >= 0 && size_t(albedoIdx) < textureMaterials.size())
+        {
+            result.surfaceMaterial = textureMaterials[size_t(albedoIdx)];
+            result.lightMaterial = result.surfaceMaterial;
+            result.emission = textureEmissions[size_t(albedoIdx)];
+        }
+    }
+    else
+    {
+        albedoIdx = TextureIndexByName(shaderName);
+    }
+
+    const EditorTexture *albedoTex =
+        (albedoIdx >= 0 && size_t(albedoIdx) < scene.textures.size())
+            ? &scene.textures[size_t(albedoIdx)]
+            : nullptr;
+    if (!IsEditorUniformFullTextureEmissive(result.params, albedoTex))
+    {
+        return;
+    }
+
+    result.emission.valid = true;
+    result.emission.uniform = true;
+    result.emission.mean = 1.0f;
+    result.emission.meanBase = 1.0f;
+    result.emission.hasGlow = false;
+    if (!ComputeEditorTextureMeanAlbedoRgb(albedoTex, result.params.baseFactor,
+                                           result.emission.color))
+    {
+        result.emission.color[0] = 1.0f;
+        result.emission.color[1] = 1.0f;
+        result.emission.color[2] = 1.0f;
+    }
+}
+
 EditorDynamicMaterialResult EditorSceneRuntime::ResolveDynamicMaterial(
     QrInstance instance, const EditorAssetSource &assets, const std::string &shaderName,
     const EditorMaterialsDocument *activeDoc, const EditorMaterialsDocument *baseDoc,
@@ -1502,41 +1546,7 @@ EditorDynamicMaterialResult EditorSceneRuntime::ResolveDynamicMaterial(
     }
     else
     {
-        int32_t albedoIdx = -1;
-        if (!result.params.baseTexture.empty())
-        {
-            albedoIdx = ResolveOrLoadTexture(instance, assets, result.params.baseTexture);
-            if (albedoIdx >= 0 && size_t(albedoIdx) < textureMaterials.size())
-            {
-                result.surfaceMaterial = textureMaterials[size_t(albedoIdx)];
-                result.lightMaterial = result.surfaceMaterial;
-                result.emission = textureEmissions[size_t(albedoIdx)];
-            }
-        }
-        else
-        {
-            albedoIdx = TextureIndexByName(shaderName);
-        }
-
-        const EditorTexture *albedoTex =
-            (albedoIdx >= 0 && size_t(albedoIdx) < scene.textures.size())
-                ? &scene.textures[size_t(albedoIdx)]
-                : nullptr;
-        if (IsEditorUniformFullTextureEmissive(result.params, albedoTex))
-        {
-            result.emission.valid = true;
-            result.emission.uniform = true;
-            result.emission.mean = 1.0f;
-            result.emission.meanBase = 1.0f;
-            result.emission.hasGlow = false;
-            if (!ComputeEditorTextureMeanAlbedoRgb(albedoTex, result.params.baseFactor,
-                                                   result.emission.color))
-            {
-                result.emission.color[0] = 1.0f;
-                result.emission.color[1] = 1.0f;
-                result.emission.color[2] = 1.0f;
-            }
-        }
+        ResolveUnbakedDynamicMaterial(instance, assets, shaderName, result);
     }
 
     m_dynamicMaterialCache.emplace(cacheKey, result);

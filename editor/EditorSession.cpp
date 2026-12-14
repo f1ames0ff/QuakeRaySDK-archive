@@ -743,14 +743,18 @@ void AppendOwnedLightAndShaftTailValues(const EditorMaterialParams &params,
     AppendOwnedHeatHazeTailValues(params, values);
 }
 
+bool HasOwnedEmissivePayloadKeys(const EditorMaterialParams &params)
+{
+    return !params.emissiveTexture.empty() || params.hasColorEmissive ||
+           !params.emissiveBlocks.empty() || params.emissiveFactor != 1.0f ||
+           params.lumaBlend >= 0;
+}
+
 void AppendOwnedSectionToggleValues(
     const EditorMaterialParams &params,
     std::vector<std::pair<const char *, std::string>> &values)
 {
-    const bool hasOtherEmissiveKeys =
-        !params.emissiveTexture.empty() || params.hasColorEmissive ||
-        !params.emissiveBlocks.empty() || params.emissiveFactor != 1.0f ||
-        params.lumaBlend >= 0;
+    const bool hasOtherEmissiveKeys = HasOwnedEmissivePayloadKeys(params);
     if (!params.emissiveEnabled && hasOtherEmissiveKeys)
     {
         values.emplace_back("emissive_enabled", "false");
@@ -3685,6 +3689,21 @@ bool ApplyMaterialTextureAndBumpKey(std::string_view key, std::string_view value
     return false;
 }
 
+bool HandleMaterialTextureAndBumpKey(std::string_view key, std::string_view value,
+                                     EditorMaterialParams &params,
+                                     MaterialReadToggleFlags &toggleFlags)
+{
+    if (!ApplyMaterialTextureAndBumpKey(key, value, params))
+    {
+        return false;
+    }
+    if (key == "texture_emissive" && params.emissiveTexture.empty())
+    {
+        toggleFlags.clearedEmissiveTexture = true;
+    }
+    return true;
+}
+
 } // namespace
 
 bool EditorMaterialsDocument::ReadMaterial(const std::string &name, EditorMaterialParams &params) const
@@ -3724,12 +3743,8 @@ bool EditorMaterialsDocument::ReadMaterial(const std::string &name, EditorMateri
 
         const std::string_view value = ValueOf(line);
 
-        if (ApplyMaterialTextureAndBumpKey(key, value, params))
+        if (HandleMaterialTextureAndBumpKey(key, value, params, toggleFlags))
         {
-            if (key == "texture_emissive" && params.emissiveTexture.empty())
-            {
-                toggleFlags.clearedEmissiveTexture = true;
-            }
             continue;
         }
         if (key == "roughness_override")
