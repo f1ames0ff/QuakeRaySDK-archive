@@ -12159,61 +12159,41 @@ bool TestSteamDiscoveryAndBrowserLabels()
            CheckQuakeFlavorSelectionAndAdapterHook();
 }
 
+bool VerifySwitchModLabelCase(const std::vector<std::string> &dirs,
+                              const std::vector<std::string> &expected, const char *caseName)
+{
+    const std::vector<std::string> actual = FormatEditorSwitchModLabels(dirs);
+    if (!Check(actual.size() == expected.size(), caseName))
+    {
+        return false;
+    }
+    for (size_t i = 0; i < expected.size(); ++i)
+    {
+        if (!Check(actual[i] == expected[i], caseName))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool TestFormatEditorSwitchModLabels()
 {
-    const std::vector<std::string> uniqueOnly = {
-        "/games/Quake/ad",
-        "/games/Quake/dopa",
-        "/games/Quake/mg1",
-    };
-    const std::vector<std::string> uniqueLabels = FormatEditorSwitchModLabels(uniqueOnly);
-    if (!Check(uniqueLabels.size() == 3u, "uniqueLabels size") ||
-        !Check(uniqueLabels[0] == "ad", "unique ad") ||
-        !Check(uniqueLabels[1] == "dopa", "unique dopa") ||
-        !Check(uniqueLabels[2] == "mg1", "unique mg1"))
-    {
-        return false;
-    }
-
-    const std::vector<std::string> steamLayout = {
-        "/steam/Quake/id1",
-        "/steam/Quake/hipnotic",
-        "/steam/Quake/rerelease/id1",
-        "/steam/Quake/rerelease/hipnotic",
-        "/steam/Quake/rerelease/mg1",
-    };
-    const std::vector<std::string> steamLabels = FormatEditorSwitchModLabels(steamLayout);
-    if (!Check(steamLabels.size() == 5u, "steamLabels size") ||
-        !Check(steamLabels[0] == "id1 (Quake)", "steam id1 (Quake)") ||
-        !Check(steamLabels[1] == "hipnotic (Quake)", "steam hipnotic (Quake)") ||
-        !Check(steamLabels[2] == "id1 (rerelease)", "steam id1 (rerelease)") ||
-        !Check(steamLabels[3] == "hipnotic (rerelease)", "steam hipnotic (rerelease)") ||
-        !Check(steamLabels[4] == "mg1", "unique mg1 in steam layout"))
-    {
-        return false;
-    }
-
-    const std::vector<std::string> sameParent = {
-        "/work/a/build/id1",
-        "/work/b/build/id1",
-    };
-    const std::vector<std::string> sameParentLabels = FormatEditorSwitchModLabels(sameParent);
-    if (!Check(sameParentLabels.size() == 2u, "sameParentLabels size") ||
-        !Check(sameParentLabels[0] != sameParentLabels[1], "sameParent labels must be unique") ||
-        !Check(sameParentLabels[0] == "id1 (a/build)", "sameParent[0]") ||
-        !Check(sameParentLabels[1] == "id1 (b/build)", "sameParent[1]"))
-    {
-        return false;
-    }
-
-    const std::vector<std::string> caseMixed = {
-        "/steam/Quake/ID1",
-        "/steam/Quake/rerelease/id1",
-    };
-    const std::vector<std::string> caseMixedLabels = FormatEditorSwitchModLabels(caseMixed);
-    return Check(caseMixedLabels.size() == 2u, "caseMixedLabels size") &&
-           Check(caseMixedLabels[0] == "ID1 (Quake)", "caseMixed[0]") &&
-           Check(caseMixedLabels[1] == "id1 (rerelease)", "caseMixed[1]");
+    return VerifySwitchModLabelCase(
+               { "/games/Quake/ad", "/games/Quake/dopa", "/games/Quake/mg1" },
+               { "ad", "dopa", "mg1" }, "unique mod names") &&
+           VerifySwitchModLabelCase(
+               { "/steam/Quake/id1", "/steam/Quake/hipnotic", "/steam/Quake/rerelease/id1",
+                 "/steam/Quake/rerelease/hipnotic", "/steam/Quake/rerelease/mg1" },
+               { "id1 (Quake)", "hipnotic (Quake)", "id1 (rerelease)", "hipnotic (rerelease)",
+                 "mg1" },
+               "steam Quake + rerelease mod names") &&
+           VerifySwitchModLabelCase(
+               { "/work/a/build/id1", "/work/b/build/id1" },
+               { "id1 (a/build)", "id1 (b/build)" }, "matching parent mod names") &&
+           VerifySwitchModLabelCase(
+               { "/steam/Quake/ID1", "/steam/Quake/rerelease/id1" },
+               { "ID1 (Quake)", "id1 (rerelease)" }, "case-insensitive mod names");
 }
 
 bool VerifyLightTabPredicates()
@@ -12290,6 +12270,48 @@ void MutateAllLightTabDomains(EditorRenderSettings &s, EditorSunState &sun)
     s.fogDensity = 0.42f;
 }
 
+bool IsGlobalDomainBaseline(const EditorRenderSettings &s, const EditorRenderSettings &base)
+{
+    return Near(s.brightness, base.brightness) && s.restirGi == base.restirGi &&
+           s.ssdo == base.ssdo && Near(s.tonemapWhite, base.tonemapWhite) &&
+           Near(s.hdrPeakNits, base.hdrPeakNits);
+}
+
+bool IsGlobalDomainMutated(const EditorRenderSettings &s)
+{
+    return Near(s.brightness, 2.2f) && s.restirGi && !s.ssdo &&
+           Near(s.tonemapWhite, 12.0f) && Near(s.hdrPeakNits, 1600.0f);
+}
+
+bool IsSkySunDomainBaseline(const EditorRenderSettings &s, const EditorRenderSettings &base,
+                            const EditorSunState &sun, const EditorSunState &baseSun)
+{
+    return s.skyType == base.skyType && Near(s.skyScale, base.skyScale) &&
+           Near(s.sunDiscScale, base.sunDiscScale) && s.starsEnabled == base.starsEnabled &&
+           s.planetEnabled == base.planetEnabled && sun == baseSun;
+}
+
+bool IsSkySunDomainMutated(const EditorRenderSettings &s, const EditorSunState &sun)
+{
+    return s.skyType == QR_SKY_TYPE_CUBEMAP && Near(s.skyScale, 3.5f) &&
+           Near(s.sunDiscScale, 9.0f) && !s.starsEnabled && s.planetEnabled &&
+           sun.enabled && Near(sun.pitch, 110.0f);
+}
+
+bool IsCloudsFogDomainBaseline(const EditorRenderSettings &s, const EditorRenderSettings &base)
+{
+    return s.clouds == base.clouds && Near(s.cloudsCoverage, base.cloudsCoverage) &&
+           s.cirrusEnabled == base.cirrusEnabled && s.godRays == base.godRays &&
+           s.lightShafts == base.lightShafts && s.fogEnabled == base.fogEnabled &&
+           Near(s.fogDensity, base.fogDensity);
+}
+
+bool IsCloudsFogDomainMutated(const EditorRenderSettings &s)
+{
+    return !s.clouds && Near(s.cloudsCoverage, 0.85f) && s.cirrusEnabled && !s.godRays &&
+           !s.lightShafts && s.fogEnabled && Near(s.fogDensity, 0.42f);
+}
+
 bool VerifyScopedLightTabResets()
 {
     const EditorRenderSettings base;
@@ -12299,50 +12321,30 @@ bool VerifyScopedLightTabResets()
     EditorSunState sun = baseSun;
     MutateAllLightTabDomains(s, sun);
     ResetEditorGlobalLightingSettings(s, base);
-    if (!Check(Near(s.brightness, base.brightness) && s.restirGi == base.restirGi &&
-                   s.ssdo == base.ssdo && Near(s.tonemapWhite, base.tonemapWhite) &&
-                   Near(s.hdrPeakNits, base.hdrPeakNits),
-               "ResetEditorGlobalLightingSettings failed to reset Global fields") ||
-        !Check(s.skyType == QR_SKY_TYPE_CUBEMAP && Near(s.skyScale, 3.5f) &&
-                   sun.enabled && Near(sun.pitch, 110.0f),
-               "ResetEditorGlobalLightingSettings clobbered Sky & Sun fields") ||
-        !Check(!s.clouds && Near(s.cloudsCoverage, 0.85f) && !s.lightShafts && s.fogEnabled &&
-                   Near(s.fogDensity, 0.42f),
-               "ResetEditorGlobalLightingSettings clobbered Clouds & Fog fields"))
-    {
-        return false;
-    }
+    const bool globalResetOk =
+        Check(IsGlobalDomainBaseline(s, base), "Global reset failed") &&
+        Check(IsSkySunDomainMutated(s, sun), "Global reset clobbered Sky & Sun") &&
+        Check(IsCloudsFogDomainMutated(s), "Global reset clobbered Clouds & Fog");
 
     s = base;
     sun = baseSun;
     MutateAllLightTabDomains(s, sun);
     ResetEditorSkySunSettings(s, base, sun, baseSun);
-    if (!Check(s.skyType == base.skyType && Near(s.skyScale, base.skyScale) &&
-                   Near(s.sunDiscScale, base.sunDiscScale) && s.starsEnabled == base.starsEnabled &&
-                   s.planetEnabled == base.planetEnabled && sun == baseSun,
-               "ResetEditorSkySunSettings failed to reset Sky & Sun fields") ||
-        !Check(Near(s.brightness, 2.2f) && s.restirGi && !s.ssdo,
-               "ResetEditorSkySunSettings clobbered Global fields") ||
-        !Check(!s.clouds && Near(s.cloudsCoverage, 0.85f) && !s.lightShafts && s.fogEnabled,
-               "ResetEditorSkySunSettings clobbered Clouds & Fog fields"))
-    {
-        return false;
-    }
+    const bool skySunResetOk =
+        Check(IsSkySunDomainBaseline(s, base, sun, baseSun), "Sky & Sun reset failed") &&
+        Check(IsGlobalDomainMutated(s), "Sky & Sun reset clobbered Global") &&
+        Check(IsCloudsFogDomainMutated(s), "Sky & Sun reset clobbered Clouds & Fog");
 
     s = base;
     sun = baseSun;
     MutateAllLightTabDomains(s, sun);
     ResetEditorCloudsFogSettings(s, base);
-    return Check(s.clouds == base.clouds && Near(s.cloudsCoverage, base.cloudsCoverage) &&
-                 s.cirrusEnabled == base.cirrusEnabled && s.godRays == base.godRays &&
-                 s.lightShafts == base.lightShafts && s.fogEnabled == base.fogEnabled &&
-                 Near(s.fogDensity, base.fogDensity),
-                 "ResetEditorCloudsFogSettings failed to reset Clouds & Fog fields") &&
-           Check(Near(s.brightness, 2.2f) && s.restirGi && !s.ssdo,
-                 "ResetEditorCloudsFogSettings clobbered Global fields") &&
-           Check(s.skyType == QR_SKY_TYPE_CUBEMAP && Near(s.skyScale, 3.5f) && sun.enabled &&
-                     Near(sun.pitch, 110.0f),
-                 "ResetEditorCloudsFogSettings clobbered Sky & Sun fields");
+    const bool cloudsFogResetOk =
+        Check(IsCloudsFogDomainBaseline(s, base), "Clouds & Fog reset failed") &&
+        Check(IsGlobalDomainMutated(s), "Clouds & Fog reset clobbered Global") &&
+        Check(IsSkySunDomainMutated(s, sun), "Clouds & Fog reset clobbered Sky & Sun");
+
+    return globalResetOk && skySunResetOk && cloudsFogResetOk;
 }
 
 bool TestLightEditorTabsAndScopedReset()
