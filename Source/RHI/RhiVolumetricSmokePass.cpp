@@ -374,13 +374,24 @@ bool RhiVolumetricSmokePass::PrepareAndLight(nvrhi::ICommandList *pCommandList,
     EnsureDummyResourcesInitialized(pCommandList);
     EnsureNoise3DGenerated(pCommandList);
 
-    compactedPuffs.clear();
+    const VolumetricSmokePuff *uploadPuffs = nullptr;
+    uint32_t clampedCount = 0u;
     if (input.puffs != nullptr && input.puffCount > 0u)
     {
-        CompactVolumetricSmokePuffs(input.puffs, input.puffCount, compactedPuffs);
+        if (input.alreadyCompacted)
+        {
+            uploadPuffs = input.puffs;
+            clampedCount = std::min(input.puffCount, MAX_VOLUMETRIC_SMOKE_PUFFS);
+        }
+        else
+        {
+            compactedPuffs.clear();
+            CompactVolumetricSmokePuffs(input.puffs, input.puffCount, compactedPuffs);
+            uploadPuffs = compactedPuffs.empty() ? nullptr : compactedPuffs.data();
+            clampedCount =
+                std::min(static_cast<uint32_t>(compactedPuffs.size()), MAX_VOLUMETRIC_SMOKE_PUFFS);
+        }
     }
-    const uint32_t clampedCount =
-        std::min(static_cast<uint32_t>(compactedPuffs.size()), MAX_VOLUMETRIC_SMOKE_PUFFS);
 
     VolumetricSmokeParams params = input.params;
     params.puffCount = clampedCount;
@@ -409,7 +420,7 @@ bool RhiVolumetricSmokePass::PrepareAndLight(nvrhi::ICommandList *pCommandList,
         return false;
     }
 
-    rhi::writeBuffer(pCommandList, slot.puffBuffer, compactedPuffs.data(),
+    rhi::writeBuffer(pCommandList, slot.puffBuffer, uploadPuffs,
                      size_t(clampedCount) * sizeof(VolumetricSmokePuff));
 
     pCommandList->setBufferState(slot.litBuffer, nvrhi::ResourceStates::UnorderedAccess);

@@ -2248,8 +2248,50 @@ void NvrhiFrameSkeleton::RecordGpuParticleSimulation(nvrhi::ICommandList *comman
     sim.worldUp[0] = sky.gpuParticles.worldUp[0];
     sim.worldUp[1] = sky.gpuParticles.worldUp[1];
     sim.worldUp[2] = sky.gpuParticles.worldUp[2];
+    if (sky.uniform != nullptr)
+    {
+        std::memcpy(sim.cameraPos, sky.uniform->GetData()->cameraPosition, sizeof(sim.cameraPos));
+    }
     sim.enableCollision = sky.gpuParticles.enableCollision;
     gpuParticlePass->Simulate(commandList, sim);
+}
+
+void NvrhiFrameSkeleton::RecordGpuParticleAccelStructFinalization(nvrhi::ICommandList *commandList,
+                                                                  uint32_t frameIndex,
+                                                                  const SkyFrameInputs &sky,
+                                                                  bool hostWantsGlassParticles)
+{
+    if (reflRefrPass != nullptr)
+    {
+        reflRefrPass->SetGpuParticlePool(
+            (gpuParticlePass != nullptr && gpuParticlePass->IsCreated())
+                ? gpuParticlePass->GetParticlePoolBuffer()
+                : nullptr);
+    }
+
+    if (commandList == nullptr || sky.disableRayTracedGeometry || !hostWantsGlassParticles ||
+        accelStructs == nullptr || gpuParticlePass == nullptr || !gpuParticlePass->IsCreated())
+    {
+        return;
+    }
+
+    const uint32_t aabbCount = gpuParticlePass->GetLastSimulatedAabbCount();
+    nvrhi::IBuffer *pAabbBuffer = gpuParticlePass->GetAabbBuffer();
+    if (aabbCount == 0u || pAabbBuffer == nullptr)
+    {
+        return;
+    }
+
+    const bool appended = accelStructs->AppendAndRebuildGpuParticleAccelStruct(
+        commandList, frameIndex, pAabbBuffer, aabbCount);
+    if (appended && sky.uniform != nullptr && worldUniformBuffer != nullptr)
+    {
+        sky.uniform->GetData()->glassParticles |= 2u;
+        rhi::writeBuffer(commandList, worldUniformBuffer,
+                         &sky.uniform->GetData()->glassParticles,
+                         sizeof(uint32_t),
+                         offsetof(ShGlobalUniform, glassParticles));
+    }
 }
 
 namespace
@@ -2279,6 +2321,7 @@ RhiGpuParticlePass::RenderInputs BuildGpuParticleOverlayInputs(
     ri.pPingLfShTexture = ctx.pPingLfShTexture;
     ri.pPingLfCocgTexture = ctx.pPingLfCocgTexture;
     ri.pPongHfTexture = ctx.pPongHfTexture;
+    ri.pQ2GlassFilterTexture = ctx.pQ2GlassFilterTexture;
     ri.pGiDiffuseTexture = b.pGiPass != nullptr ? b.pGiPass->GetCurrentDiffuseTexture(b.frameIndex) : nullptr;
     ri.pSsdoTexture = b.pGiPass != nullptr ? b.pGiPass->GetCurrentSsdoTexture(b.frameIndex) : nullptr;
     const bool skyReady = b.pSkyPass != nullptr && b.pSkyPass->IsCreated();
@@ -3169,9 +3212,12 @@ bool NvrhiFrameSkeleton::RecordParallelBridgeAndPrepass(uint32_t frameIndex,
     accelStructs->BuildTopLevelFromPreparedDynamic(cmdBridge, dynInputs, worldUniformBuffer.Get());
     EndGpuPass(cmdBridge, frameIndex, GPU_PASS_SETUP_TLAS);
 
+    const bool hostWantsGlassParticles =
+        (sky.uniform != nullptr && sky.uniform->GetData()->glassParticles != 0u);
     PatchUniformBeforeUpload(sky.uniform->GetData(), accelStructs, rtDirectPass, frameIndex, true, false);
     rhi::writeBuffer(cmdBridge, worldUniformBuffer, sky.uniform->GetData(), sizeof(ShGlobalUniform));
     RecordTracedPreprocessAndStains(cmdBridge, frameIndex, sky, true);
+    RecordGpuParticleAccelStructFinalization(cmdBridge, frameIndex, sky, hostWantsGlassParticles);
     EndGpuPass(cmdBridge, frameIndex, GPU_PASS_SETUP);
 
     const rhi::RhiAccelStructs::VertexDataBuffers vertexData = accelStructs->GetVertexDataBuffers(frameIndex);
@@ -4041,6 +4087,7 @@ bool NvrhiFrameSkeleton::Render(const Swapchain *pSwapchain, uint32_t frameIndex
     // engine's own list. A frame whose build produced no instance list leaves the CPU copy alone.
     if (sky.uniform != nullptr && worldUniformBuffer != nullptr)
     {
+        const bool hostWantsGlassParticles = sky.uniform->GetData()->glassParticles != 0u;
         PatchUniformBeforeUpload(sky.uniform->GetData(), accelStructs, rtDirectPass,
                                  frameIndex, tracedFrame, resetHistory);
 
@@ -4059,6 +4106,11 @@ bool NvrhiFrameSkeleton::Render(const Swapchain *pSwapchain, uint32_t frameIndex
         // frame's ranges are what the patch above wrote into it. Only the traced modes need it; the
         // raster chain has no consumer of a normal.
         RecordTracedPreprocessAndStains(commandList, frameIndex, sky, tracedFrame);
+        if (tracedFrame)
+        {
+            RecordGpuParticleAccelStructFinalization(
+                commandList, frameIndex, sky, hostWantsGlassParticles);
+        }
     }
 
     nvrhi::ITexture *uiTarget = sky.renderUiOnly ? PrepareUiTarget(frameIndex, sky) : nullptr;
@@ -6130,6 +6182,7 @@ void NvrhiFrameSkeleton::PrepareVolumetricSmokeForFrame(nvrhi::ICommandList *com
     input.lightSet = lightSet.Get();
     input.puffs = sky.volumetricSmokePuffs;
     input.puffCount = sky.volumetricSmokePuffCount;
+    input.alreadyCompacted = sky.volumetricSmokeCompacted;
     input.params.puffCount = std::min(sky.volumetricSmokePuffCount, MAX_VOLUMETRIC_SMOKE_PUFFS);
     input.params.halfWidth = sky.width;
     input.params.halfHeight = sky.height;
