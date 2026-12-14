@@ -747,11 +747,17 @@ void AppendOwnedSectionToggleValues(
     const EditorMaterialParams &params,
     std::vector<std::pair<const char *, std::string>> &values)
 {
-    if (!params.emissiveEnabled &&
-        (!params.emissiveTexture.empty() || params.hasColorEmissive ||
-         !params.emissiveBlocks.empty() || params.emissiveFactor != 1.0f || params.lumaBlend >= 0))
+    const bool hasOtherEmissiveKeys =
+        !params.emissiveTexture.empty() || params.hasColorEmissive ||
+        !params.emissiveBlocks.empty() || params.emissiveFactor != 1.0f ||
+        params.lumaBlend >= 0;
+    if (!params.emissiveEnabled && hasOtherEmissiveKeys)
     {
         values.emplace_back("emissive_enabled", "false");
+    }
+    else if (params.emissiveEnabled && !hasOtherEmissiveKeys)
+    {
+        values.emplace_back("emissive_enabled", "true");
     }
     if (!params.glossEnabled &&
         (!params.glossTexture.empty() || params.roughnessOverride >= 0.0f ||
@@ -2077,6 +2083,7 @@ struct MaterialReadToggleFlags
 {
     bool hasSssStrength = false;
     bool hasEmissiveEnabled = false;
+    bool clearedEmissiveTexture = false;
     bool hasGlossEnabled = false;
     bool hasSssEnabled = false;
 };
@@ -2153,9 +2160,17 @@ void InferMissingEmissiveAndGlossToggles(EditorMaterialParams &params,
 {
     if (!flags.hasEmissiveEnabled)
     {
-        params.emissiveEnabled = params.emissiveEnabled || !params.emissiveTexture.empty() ||
-                                 params.hasColorEmissive || params.emissiveFactor != 1.0f ||
-                                 params.lumaBlend >= 0;
+        const bool hasEmissivePayload =
+            !params.emissiveTexture.empty() || params.hasColorEmissive ||
+            params.emissiveFactor != 1.0f || params.lumaBlend >= 0;
+        if (flags.clearedEmissiveTexture && !hasEmissivePayload)
+        {
+            params.emissiveEnabled = false;
+        }
+        else
+        {
+            params.emissiveEnabled = params.emissiveEnabled || hasEmissivePayload;
+        }
     }
     if (!flags.hasGlossEnabled)
     {
@@ -3711,6 +3726,10 @@ bool EditorMaterialsDocument::ReadMaterial(const std::string &name, EditorMateri
 
         if (ApplyMaterialTextureAndBumpKey(key, value, params))
         {
+            if (key == "texture_emissive" && params.emissiveTexture.empty())
+            {
+                toggleFlags.clearedEmissiveTexture = true;
+            }
             continue;
         }
         if (key == "roughness_override")
@@ -3839,6 +3858,22 @@ OwnedEntryValues(const EditorMaterialEntry &entry)
     if (entry.clearDefaultEmissive && entry.params.emissiveTexture.empty())
     {
         values.emplace_back("texture_emissive", "NONE");
+    }
+    if (entry.clearDefaultEmissiveEnabled && !entry.params.emissiveEnabled)
+    {
+        bool hasEmissiveEnabledKey = false;
+        for (const auto &kv : values)
+        {
+            if (std::string_view(kv.first) == "emissive_enabled")
+            {
+                hasEmissiveEnabledKey = true;
+                break;
+            }
+        }
+        if (!hasEmissiveEnabledKey)
+        {
+            values.emplace_back("emissive_enabled", "false");
+        }
     }
     if (entry.clearDefaultMirror && !entry.params.mirror)
     {
