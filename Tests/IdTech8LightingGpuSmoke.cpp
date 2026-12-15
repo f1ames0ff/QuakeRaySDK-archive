@@ -4326,15 +4326,52 @@ bool CheckScenario16cHighResDirectTiming(SmokeHarness &h)
                    "Scenario 16c high-res 1920x1080 Direct ReSTIR reports valid timing and reduced direct shadow rays");
 }
 
+struct IndoorScalingSpec
+{
+    const char *tag;
+    float       maxM8Ms;
+    float       ratioScale;
+    float       maxDeltaMs;
+    const char *message;
+};
+
+template <typename UploadFn>
+bool VerifyIndoorCandidateScalingCase(SmokeHarness &h,
+                                      const float eye[3],
+                                      const QrDrawFrameIlluminationParams &illumBase,
+                                      UploadFn &&uploadFn,
+                                      const IndoorScalingSpec &spec)
+{
+    QrDrawFrameIlluminationParams illum8 = illumBase;
+    illum8.restirCandidates = 8u;
+    QrDrawFrameIlluminationParams illum64 = illumBase;
+    illum64.restirCandidates = 64u;
+
+    QrIdTech8GpuTimings t8 = {};
+    QrIdTech8GpuTimings t64 = {};
+    if (!MeasureDirectPassAtSize(h, eye, illum8, 1920u, 1080u, uploadFn, t8) ||
+        !MeasureDirectPassAtSize(h, eye, illum64, 1920u, 1080u, uploadFn, t64))
+    {
+        return false;
+    }
+
+    const float ratio = t64.directRestirMs / std::max(t8.directRestirMs, 0.1f);
+    std::printf("Scenario 16c (HighRes 1920x1080 %s): "
+                "M=8 direct=%.2fms -> M=64 direct=%.2fms (ratio=%.2fx)\n",
+                spec.tag, t8.directRestirMs, t64.directRestirMs, ratio);
+
+    const bool finiteValid = t8.valid == QR_TRUE && t64.valid == QR_TRUE &&
+                             std::isfinite(t8.directRestirMs) && std::isfinite(t64.directRestirMs);
+    const float limit64 = std::max(t8.directRestirMs * spec.ratioScale, t8.directRestirMs + spec.maxDeltaMs);
+    return Require(finiteValid && t8.directRestirMs < spec.maxM8Ms && t64.directRestirMs <= limit64,
+                   spec.message);
+}
+
 bool CheckScenario16cIndoorCandidateScaling(SmokeHarness &h)
 {
-    static constexpr uint32_t kHighW = 1920u;
-    static constexpr uint32_t kHighH = 1080u;
     const float indoorEye[3] = { 0.0f, 0.2f, 1.3f };
-    QrDrawFrameIlluminationParams illum8 = MakeW36FullStackIllum(h, 0u);
-    illum8.restirCandidates = 8u;
-    QrDrawFrameIlluminationParams illum64 = illum8;
-    illum64.restirCandidates = 64u;
+    QrDrawFrameIlluminationParams illumBase = MakeW36FullStackIllum(h, 0u);
+    illumBase.restirCandidates = 8u;
 
     auto uploadDenseIndoor = [&](uint32_t) -> bool {
         return UploadDenseIndoor32Lights(h.Instance());
@@ -4343,39 +4380,25 @@ bool CheckScenario16cIndoorCandidateScaling(SmokeHarness &h)
         return UploadDenseIndoor96DtalLights(h.Instance(), h.WhiteMat());
     };
 
-    QrIdTech8GpuTimings indoor8 = {};
-    QrIdTech8GpuTimings indoor64 = {};
-    QrIdTech8GpuTimings dtal8 = {};
-    QrIdTech8GpuTimings dtal64 = {};
+    const IndoorScalingSpec spec32 = {
+        "32-Light Indoor Scaling",
+        4.8f,
+        1.35f,
+        1.0f,
+        "Scenario 16c 1920x1080 M=8->M=64 Direct ReSTIR scales sub-linearly without O(M) regression",
+    };
+    const IndoorScalingSpec spec96 = {
+        "96-DTAL Indoor Scaling",
+        5.0f,
+        1.40f,
+        1.25f,
+        "Scenario 16c 1920x1080 96-DTAL M=8->M=64 Direct ReSTIR scales sub-linearly via O(1)+O(log2 M)",
+    };
+
     Rgba16fImage restoreImg;
-    if (!MeasureDirectPassAtSize(h, indoorEye, illum8, kHighW, kHighH, uploadDenseIndoor, indoor8) ||
-        !MeasureDirectPassAtSize(h, indoorEye, illum64, kHighW, kHighH, uploadDenseIndoor, indoor64) ||
-        !MeasureDirectPassAtSize(h, indoorEye, illum8, kHighW, kHighH, uploadDenseDtal96, dtal8) ||
-        !MeasureDirectPassAtSize(h, indoorEye, illum64, kHighW, kHighH, uploadDenseDtal96, dtal64) ||
-        !h.RunFramesAndCapture(2u, indoorEye, &illum8, kWidth, kHeight, false, uploadDenseIndoor, restoreImg))
-    {
-        return false;
-    }
-
-    const float ratio32 = indoor64.directRestirMs / std::max(indoor8.directRestirMs, 0.1f);
-    const float ratioDtal = dtal64.directRestirMs / std::max(dtal8.directRestirMs, 0.1f);
-    std::printf("Scenario 16c (HighRes %ux%u 32-Light Indoor Scaling): "
-                "M=8 direct=%.2fms -> M=64 direct=%.2fms (ratio=%.2fx)\n",
-                kHighW, kHighH, indoor8.directRestirMs, indoor64.directRestirMs, ratio32);
-    std::printf("Scenario 16c (HighRes %ux%u 96-DTAL Indoor Scaling): "
-                "M=8 direct=%.2fms -> M=64 direct=%.2fms (ratio=%.2fx)\n",
-                kHighW, kHighH, dtal8.directRestirMs, dtal64.directRestirMs, ratioDtal);
-
-    const bool valid32 = indoor8.valid == QR_TRUE && indoor64.valid == QR_TRUE &&
-                         std::isfinite(indoor8.directRestirMs) && std::isfinite(indoor64.directRestirMs);
-    const bool valid96 = dtal8.valid == QR_TRUE && dtal64.valid == QR_TRUE &&
-                         std::isfinite(dtal8.directRestirMs) && std::isfinite(dtal64.directRestirMs);
-    const float limit64 = std::max(indoor8.directRestirMs * 1.35f, indoor8.directRestirMs + 1.0f);
-    const float limitDtal64 = std::max(dtal8.directRestirMs * 1.40f, dtal8.directRestirMs + 1.25f);
-    return Require(valid32 && indoor8.directRestirMs < 4.8f && indoor64.directRestirMs <= limit64,
-                   "Scenario 16c 1920x1080 M=8->M=64 Direct ReSTIR scales sub-linearly without O(M) regression") &&
-           Require(valid96 && dtal8.directRestirMs < 5.0f && dtal64.directRestirMs <= limitDtal64,
-                   "Scenario 16c 1920x1080 96-DTAL M=8->M=64 Direct ReSTIR scales sub-linearly via O(1)+O(log2 M)");
+    return VerifyIndoorCandidateScalingCase(h, indoorEye, illumBase, uploadDenseIndoor, spec32) &&
+           VerifyIndoorCandidateScalingCase(h, indoorEye, illumBase, uploadDenseDtal96, spec96) &&
+           h.RunFramesAndCapture(2u, indoorEye, &illumBase, kWidth, kHeight, false, uploadDenseIndoor, restoreImg);
 }
 
 bool RunScenario16DirectRestirVisSpatialSun(SmokeHarness &h)
@@ -5385,9 +5408,11 @@ bool UploadScenario19OccludedCornerLights(QrInstance instance, QrMaterial whiteM
     const float dimCol[3] = { 0.06f, 0.06f, 0.06f };
     for (uint32_t i = 0u; i < 36u; i++)
     {
+        const uint32_t gridCol = i % 8u;
+        const uint32_t gridRow = i / 8u;
         const float dimPos[3] = {
-            65.0f + 1.4f * float(i % 8u),
-            0.2f + 0.8f * float(i / 8u),
+            65.0f + 1.4f * float(gridCol),
+            0.2f + 0.8f * float(gridRow),
             3.25f,
         };
         if (!UploadSpherical(instance, 19210ull + i, dimPos, dimCol, 0.10f))
