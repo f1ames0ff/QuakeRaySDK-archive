@@ -1637,9 +1637,11 @@ bool HasPreviewMaterialEmission(const EditorMaterialBakes &previewBakes,
 
 void ClearPreviewEmissionIfUnmasked(const EditorMaterialBakes &previewBakes,
                                     const EditorSceneRuntime &runtime,
+                                    const EditorMaterialParams &params,
                                     QrGeometryUploadInfo &upload)
 {
-    if (!HasPreviewMaterialEmission(previewBakes, runtime,
+    if (!HasEditorUniformFullTextureEmissive(params) &&
+        !HasPreviewMaterialEmission(previewBakes, runtime,
                                     upload.geomMaterial.layerMaterials[0]))
     {
         upload.defaultEmission = 0.0f;
@@ -1671,7 +1673,8 @@ void UploadPreviewTracedSection(const PreviewSectionUploadContext &ctx,
                         sec.alphaTested ? QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED
                                         : QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
                         upload);
-    if (ctx.hasMaterialEmission != nullptr &&
+    if (!HasEditorUniformFullTextureEmissive(state.params) &&
+        ctx.hasMaterialEmission != nullptr &&
         !(*ctx.hasMaterialEmission)(upload.geomMaterial.layerMaterials[0]))
     {
         upload.defaultEmission = 0.0f;
@@ -2011,7 +2014,7 @@ void EditorApp::UploadPreviewModel(float timeSeconds)
         m_previewModel.holey ? QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED
                              : QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE;
     ApplyEditorMaterial(params, passThrough, upload);
-    ClearPreviewEmissionIfUnmasked(m_previewMaterialBakes, m_runtime, upload);
+    ClearPreviewEmissionIfUnmasked(m_previewMaterialBakes, m_runtime, params, upload);
     ApplyPreviewPoseTransform(rotation, scale, worldCenter, upload);
 
     EditorMetersGeometry(upload, meterVertices);
@@ -4435,6 +4438,84 @@ void CopyEffectiveSpotAndFlags(const EditorLight &light, const EditorGeneratedLi
     }
 }
 
+void CopyEffectiveShafts(const EditorLight &light, const EditorGeneratedLightBase *basePtr,
+                         const EditorEmitterLightOverride *ov, EditorEmitterLightOverride &out)
+{
+    out.lightShafts = basePtr != nullptr ? basePtr->lightShafts : light.lightShafts;
+    out.lightShaftsPower = basePtr != nullptr ? basePtr->lightShaftsPower : light.lightShaftsPower;
+    out.lightShaftsDistance =
+        basePtr != nullptr ? basePtr->lightShaftsDistance : light.lightShaftsDistance;
+    out.lightShaftsFalloff =
+        basePtr != nullptr ? basePtr->lightShaftsFalloff : light.lightShaftsFalloff;
+
+    if (ov == nullptr)
+    {
+        return;
+    }
+
+    out.hasLightShafts = ov->hasLightShafts;
+    if (ov->hasLightShafts)
+    {
+        out.lightShafts = ov->lightShafts;
+    }
+    out.hasLightShaftsPower = ov->hasLightShaftsPower;
+    if (ov->hasLightShaftsPower)
+    {
+        out.lightShaftsPower = ov->lightShaftsPower;
+    }
+    out.hasLightShaftsDistance = ov->hasLightShaftsDistance;
+    if (ov->hasLightShaftsDistance)
+    {
+        out.lightShaftsDistance = ov->lightShaftsDistance;
+    }
+    out.hasLightShaftsFalloff = ov->hasLightShaftsFalloff;
+    if (ov->hasLightShaftsFalloff)
+    {
+        out.lightShaftsFalloff = ov->lightShaftsFalloff;
+    }
+}
+
+void CopyEffectiveHeatHaze(const EditorEmitterLightOverride *ov, EditorEmitterLightOverride &out)
+{
+    out.heatHaze = false;
+    out.heatHazeStrength = 1.0f;
+    out.heatHazeRadius = 0.75f;
+    out.heatHazeHeight = 1.5f;
+
+    if (ov == nullptr)
+    {
+        return;
+    }
+
+    out.hasHeatHaze = ov->hasHeatHaze;
+    if (ov->hasHeatHaze)
+    {
+        out.heatHaze = ov->heatHaze;
+    }
+    out.hasHeatHazeStrength = ov->hasHeatHazeStrength;
+    if (ov->hasHeatHazeStrength)
+    {
+        out.heatHazeStrength = ov->heatHazeStrength;
+    }
+    out.hasHeatHazeRadius = ov->hasHeatHazeRadius;
+    if (ov->hasHeatHazeRadius)
+    {
+        out.heatHazeRadius = ov->heatHazeRadius;
+    }
+    out.hasHeatHazeHeight = ov->hasHeatHazeHeight;
+    if (ov->hasHeatHazeHeight)
+    {
+        out.heatHazeHeight = ov->heatHazeHeight;
+    }
+}
+
+void CopyEffectiveEffects(const EditorLight &light, const EditorGeneratedLightBase *basePtr,
+                          const EditorEmitterLightOverride *ov, EditorEmitterLightOverride &out)
+{
+    CopyEffectiveShafts(light, basePtr, ov, out);
+    CopyEffectiveHeatHaze(ov, out);
+}
+
 void MaybeAppendEmitterLightsYaml(std::string &merged,
                                   const std::vector<EditorEmitterLightOverride> &current,
                                   const std::vector<EditorEmitterLightOverride> &baseline)
@@ -4522,6 +4603,7 @@ EditorEmitterLightOverride EditorApp::EffectiveEmitterOverride(int32_t lightInde
     out.name = NormalizeEmitterBase(light.className);
     CopyEffectiveRadiometry(light, basePtr, ov, out);
     CopyEffectiveSpotAndFlags(light, basePtr, ov, hasOwn, out);
+    CopyEffectiveEffects(light, basePtr, ov, out);
     return out;
 }
 
@@ -4707,7 +4789,8 @@ bool DidDtalCoreSettingsChange(const EditorRenderSettings &a, const EditorRender
            a.dtalMinArea != b.dtalMinArea || a.dtalProxyMinArea != b.dtalProxyMinArea ||
            a.dtalGroups != b.dtalGroups || a.dtalSpacing != b.dtalSpacing ||
            a.emissionLightIntensity != b.emissionLightIntensity ||
-           a.emissiveNee != b.emissiveNee;
+           a.emissiveNee != b.emissiveNee || a.brightness != b.brightness ||
+           a.globalLightMult != b.globalLightMult;
 }
 
 bool DidDtalLimitSettingsChange(const EditorRenderSettings &a, const EditorRenderSettings &b)
@@ -4734,10 +4817,6 @@ void EditorApp::RefreshGeneratedLightsIfSettingsChanged()
     const bool rebuildChanged =
         DidDtalCoreSettingsChange(m_settings, prev) || DidDtalLimitSettingsChange(m_settings, prev);
 
-    const bool radiometryChanged =
-        m_settings.brightness != prev.brightness ||
-        m_settings.globalLightMult != prev.globalLightMult;
-
     if (rebuildChanged)
     {
         if (m_settings.emissiveNee != prev.emissiveNee || m_settings.truelight != prev.truelight)
@@ -4745,11 +4824,6 @@ void EditorApp::RefreshGeneratedLightsIfSettingsChanged()
             m_materialsChanged = true;
         }
         BuildEmissiveLights();
-    }
-    else if (radiometryChanged)
-    {
-        m_lastLightBuildSettings = m_settings;
-        ReapplyGeneratedLights();
     }
 }
 
@@ -6999,6 +7073,11 @@ namespace
 
         return ImGuiTabItemFlags_None;
     }
+
+    float SanitizeLightPower(float value)
+    {
+        return std::isfinite(value) ? std::max(value, 0.0f) : 0.0f;
+    }
 }
 
 void EditorApp::DrawPanel(float deltaSeconds)
@@ -7182,17 +7261,19 @@ void EditorApp::DrawPanel(float deltaSeconds)
 
                     appendRect("style");
 
-                    float intensity = light.intensity;
-                    bool intensityDrawn = ImGui::SliderFloat("Light key##light", &intensity, 0.0f, 800.0f,
-                                                             "%.0f");
+                    float power = EditorLightPower(light);
+                    bool intensityDrawn = ImGui::SliderFloat(
+                        "Light Power##light", &power, kEditorLightPowerMin, kEditorLightPowerMax,
+                        "%.2f", ImGuiSliderFlags_Logarithmic);
 
                     appendRect("lightkey");
 
                     if (intensityDrawn)
                     {
-                        SetEditorLightIntensity(light, intensity);
-                        PrintMessage((selectionLabel + ": light key " +
-                                      std::to_string(int32_t(intensity)))
+                        power = SanitizeLightPower(power);
+                        SetEditorLightPower(light, power);
+                        PrintMessage((selectionLabel + ": light power " +
+                                      std::to_string(double(power)))
                                          .c_str(),
                                      this);
                     }
@@ -8025,7 +8106,7 @@ void EditorApp::DrawMaterials()
 
                 if (material.hasLightColor)
                 {
-                    std::snprintf(cast, sizeof(cast), "casts a light: %d %d %d, brightness %.3g%s",
+                    std::snprintf(cast, sizeof(cast), "casts a light: %d %d %d, power %.3g%s",
                                   int(std::lround(material.lightColor[0] * 255.0f)),
                                   int(std::lround(material.lightColor[1] * 255.0f)),
                                   int(std::lround(material.lightColor[2] * 255.0f)),
@@ -9378,7 +9459,7 @@ EditorLevelLight EditorApp::LevelLight(const EditorLight &light, bool isCustom) 
 
     level.hasOffset = light.hasOffset;
     level.radius = light.radius / kEditorUnitsPerMeter;
-    level.intensity = light.intensity / kEditorCustomLightIntensityUnits;
+    level.intensity = EditorLightPower(light);
     level.spot = light.spot;
     level.angleInner = light.angleInner;
     level.angleOuter = light.angleOuter;
@@ -10228,6 +10309,8 @@ bool EditorApp::SaveMaterialsSession()
             entry.params = params;
             entry.clearDefaultEmissive =
                 !sceneDefaults.emissiveTexture.empty() && params.emissiveTexture.empty();
+            entry.clearDefaultEmissiveEnabled =
+                sceneDefaults.emissiveEnabled && !params.emissiveEnabled;
             entry.clearDefaultMirror = sceneDefaults.mirror && !params.mirror;
             entries.push_back(std::move(entry));
         }

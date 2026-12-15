@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -233,6 +234,14 @@ struct EditorRenderSettings
     float waterDropsDuration = 4.5f;        // rt_waterdrops_duration
     float waterDropsDensity = 1.0f;         // rt_waterdrops_density
 
+    // Underwater Atmosphere (murk, suspended particles, depth blur)
+    bool underwaterEnabled = QR_DEFAULT_UNDERWATER != 0.0f;                        // rt_underwater
+    float underwaterMurkIntensity = QR_DEFAULT_UNDERWATER_MURK_INTENSITY;        // rt_underwater_murk
+    float underwaterMurkDensity = QR_DEFAULT_UNDERWATER_MURK_DENSITY;            // rt_underwater_murk_density
+    float underwaterBlurStrength = QR_DEFAULT_UNDERWATER_BLUR_STRENGTH;          // rt_underwater_blur
+    float underwaterParticleIntensity = QR_DEFAULT_UNDERWATER_PARTICLE_INTENSITY; // rt_underwater_particles
+    float underwaterParticleDensity = QR_DEFAULT_UNDERWATER_PARTICLE_DENSITY;    // rt_underwater_particles_density
+
     // Filmic Color Grading
     bool colorGradingEnabled = false;           // rt_color_grading
     float gradeTemperature = 0.0f;              // rt_grade_temperature
@@ -354,6 +363,15 @@ struct EditorRenderSettings
     bool operator==(const EditorRenderSettings &) const = default;
 };
 
+// Unified global multiplier applied equally to all local light sources (map entity lights,
+// custom lights, emitter overrides, and DTAL area lights). Equals 1.0 at defaults
+// (rt_globallight_mult = 10, rt_brightness = 1).
+inline float ComputeEditorGlobalLightScale(const EditorRenderSettings &settings)
+{
+    return std::max(0.0f, settings.globalLightMult) * 0.1f *
+           std::max(0.0f, settings.brightness);
+}
+
 // The sun the editor draws: the directional light, the disc and the shafts are one
 // sun, and the level's `sky:` block owns two of its keys, so the state lives
 // beside the settings rather than inside them.
@@ -416,6 +434,7 @@ struct EditorFrameParams
     QrPostEffectsDistortionParams distortion = {};
     QrPostEffectsMotionBlurParams motionBlur = {};
     QrPostEffectsWaterDropsParams waterDrops = {};
+    QrPostEffectsUnderwaterParams underwater = {};
     // Points at the blocks above, so they stay inside this record: the pointers are
     // re-established by the caller right before the draw, because a copy of this struct
     // would otherwise leave them pointing at the copy's source.
