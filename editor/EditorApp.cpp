@@ -7073,6 +7073,11 @@ namespace
 
         return ImGuiTabItemFlags_None;
     }
+
+    float SanitizeLightPower(float value)
+    {
+        return std::isfinite(value) ? std::max(value, 0.0f) : 0.0f;
+    }
 }
 
 void EditorApp::DrawPanel(float deltaSeconds)
@@ -7265,7 +7270,7 @@ void EditorApp::DrawPanel(float deltaSeconds)
 
                     if (intensityDrawn)
                     {
-                        power = std::isfinite(power) ? std::max(power, 0.0f) : 0.0f;
+                        power = SanitizeLightPower(power);
                         SetEditorLightPower(light, power);
                         PrintMessage((selectionLabel + ": light power " +
                                       std::to_string(double(power)))

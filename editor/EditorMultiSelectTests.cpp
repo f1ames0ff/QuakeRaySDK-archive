@@ -13133,6 +13133,31 @@ bool CheckUploadedLightColorNear(const QrFloat3D &c, float r, float g, float b, 
                  msg);
 }
 
+bool CheckUnifiedUploadedTriple(EditorSceneRuntime &rt, QrInstance instance,
+                                const float expected[3], const char *stage)
+{
+    g_uploadedSphericalLights.clear();
+    g_uploadedSpotLights.clear();
+    const std::string prefix = std::string(stage) + ": ";
+    if (!Check(rt.UploadLights(instance, 0.0, false) == QR_SUCCESS,
+               (prefix + "UploadLights failed").c_str()) ||
+        !Check(g_uploadedSphericalLights.size() == 2u && g_uploadedSpotLights.size() == 1u,
+               (prefix + "expected 2 spherical and 1 spot uploaded lights").c_str()))
+    {
+        return false;
+    }
+    const bool mapOk = CheckUploadedLightColorNear(
+        g_uploadedSphericalLights[0].color, expected[0], expected[1], expected[2],
+        (prefix + "map light mismatch").c_str());
+    const bool emitterOk = CheckUploadedLightColorNear(
+        g_uploadedSphericalLights[1].color, expected[0], expected[1], expected[2],
+        (prefix + "emitter light mismatch").c_str());
+    const bool customOk = CheckUploadedLightColorNear(
+        g_uploadedSpotLights[0].color, expected[0], expected[1], expected[2],
+        (prefix + "custom light mismatch").c_str());
+    return mapOk && emitterOk && customOk;
+}
+
 bool VerifyUnifiedRuntimeUploadAndGlobalScaling()
 {
     struct LogGuard
@@ -13172,67 +13197,38 @@ bool VerifyUnifiedRuntimeUploadAndGlobalScaling()
 
     const QrInstance dummyInstance = reinterpret_cast<QrInstance>(uintptr_t(1));
     ResetRuntimeUploadLog(true);
-    if (!Check(rt.UploadLights(dummyInstance, 0.0, false) == QR_SUCCESS,
-               "default UploadLights failed") ||
-        !Check(g_uploadedSphericalLights.size() == 2u && g_uploadedSpotLights.size() == 1u,
-               "expected 2 spherical and 1 spot uploaded lights"))
-    {
-        return false;
-    }
-    if (!CheckUploadedLightColorNear(g_uploadedSphericalLights[0].color, 30.0f, 15.0f, 7.5f,
-                                     "default map light upload radiance mismatch") ||
-        !CheckUploadedLightColorNear(g_uploadedSphericalLights[1].color, 30.0f, 15.0f, 7.5f,
-                                     "default emitter light upload radiance mismatch") ||
-        !CheckUploadedLightColorNear(g_uploadedSpotLights[0].color, 30.0f, 15.0f, 7.5f,
-                                     "default custom light upload radiance mismatch"))
+    const float defaultColor[3] = { 30.0f, 15.0f, 7.5f };
+    if (!CheckUnifiedUploadedTriple(rt, dummyInstance, defaultColor, "default"))
     {
         return false;
     }
 
     rt.settings.globalLightMult = 20.0f;
     rt.settings.brightness = 1.5f;
-    g_uploadedSphericalLights.clear();
-    g_uploadedSpotLights.clear();
-    if (!Check(rt.UploadLights(dummyInstance, 0.0, false) == QR_SUCCESS,
-               "scaled UploadLights failed") ||
-        !Check(Near(EditorLightPower(rt.scene.lights[0]), 3.0f, 1e-4f) &&
-                   Near(EditorLightPower(rt.scene.lights[1]), 3.0f, 1e-4f) &&
-                   Near(EditorLightPower(rt.customLights[0]), 3.0f, 1e-4f),
-               "global scaling must not mutate authored EditorLight::intensity"))
+    const float scaledColor[3] = { 90.0f, 45.0f, 22.5f };
+    if (!CheckUnifiedUploadedTriple(rt, dummyInstance, scaledColor, "scaled"))
     {
         return false;
     }
-    if (!CheckUploadedLightColorNear(g_uploadedSphericalLights[0].color, 90.0f, 45.0f, 22.5f,
-                                     "scaled map light upload radiance mismatch") ||
-        !CheckUploadedLightColorNear(g_uploadedSphericalLights[1].color, 90.0f, 45.0f, 22.5f,
-                                     "scaled emitter light upload radiance mismatch") ||
-        !CheckUploadedLightColorNear(g_uploadedSpotLights[0].color, 90.0f, 45.0f, 22.5f,
-                                     "scaled custom light upload radiance mismatch"))
+    const bool authoredPreserved =
+        Near(EditorLightPower(rt.scene.lights[0]), 3.0f, 1e-4f) &&
+        Near(EditorLightPower(rt.scene.lights[1]), 3.0f, 1e-4f) &&
+        Near(EditorLightPower(rt.customLights[0]), 3.0f, 1e-4f);
+    if (!Check(authoredPreserved, "global scaling must not mutate authored EditorLight::intensity"))
     {
         return false;
     }
 
     rt.settings.brightness = 0.0f;
-    g_uploadedSphericalLights.clear();
-    g_uploadedSpotLights.clear();
-    rt.UploadLights(dummyInstance, 0.0, false);
-    if (!CheckUploadedLightColorNear(g_uploadedSphericalLights[0].color, 0.0f, 0.0f, 0.0f,
-                                     "brightness=0 must zero map light") ||
-        !CheckUploadedLightColorNear(g_uploadedSpotLights[0].color, 0.0f, 0.0f, 0.0f,
-                                     "brightness=0 must zero custom light"))
+    const float zeroColor[3] = { 0.0f, 0.0f, 0.0f };
+    if (!CheckUnifiedUploadedTriple(rt, dummyInstance, zeroColor, "zero"))
     {
         return false;
     }
 
     rt.settings.brightness = 1.0f;
     rt.settings.globalLightMult = 10.0f;
-    g_uploadedSphericalLights.clear();
-    g_uploadedSpotLights.clear();
-    rt.UploadLights(dummyInstance, 0.0, false);
-    return CheckUploadedLightColorNear(g_uploadedSphericalLights[0].color, 30.0f, 15.0f, 7.5f,
-                                       "restoring defaults must restore map light radiance") &&
-           CheckUploadedLightColorNear(g_uploadedSpotLights[0].color, 30.0f, 15.0f, 7.5f,
-                                       "restoring defaults must restore custom light radiance");
+    return CheckUnifiedUploadedTriple(rt, dummyInstance, defaultColor, "restored");
 }
 
 bool VerifyEmitterColorPreservesGainAndReverseFormula()
