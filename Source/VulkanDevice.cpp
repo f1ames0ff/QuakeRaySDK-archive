@@ -43,6 +43,7 @@
 #include "TransparencyFroxelVolume.h"
 #include "RHI/NvrhiContext.h"
 #include "RHI/NvrhiFrameSkeleton.h"
+#include "RHI/RhiWaterCausticsPass.h"
 #include "RHI/RhiAccelStructs.h"
 #include "RHI/RhiFrameContext.h"
 #include "RHI/RhiIdTech8GiPass.h"
@@ -2649,6 +2650,11 @@ bool VulkanDevice::RenderThroughRhi(const QrDrawFrameInfo &drawInfo)
     sky.surfaceStains = particleFrame.stains;
     sky.liquidWaves = particleFrame.liquidWaves;
     sky.gpuParticles = particleFrame.inputs;
+    sky.waterCaustics = ResolveWaterCausticsSettings(
+        drawInfo.pReflectRefractParams,
+        globalUniform != nullptr ? globalUniform->time : drawInfo.currentTime,
+        sky.liquidWaves.sceneUp,
+        1.0f);
 
     sky.renderResolution = &renderResolution;
     sky.cameraNear = drawInfo.cameraNear;

@@ -2263,6 +2263,7 @@ bool EditorApp::OpenSceneNow(const std::string &path)
     }
 
     m_sceneLoaded = true;
+    m_hideEmptySceneChooser = false;
     m_openLevelDialog = false;
     m_openModDialog = false;
     ResetCameraToScene();
@@ -2300,6 +2301,7 @@ void EditorApp::CloseSceneNow()
     m_modelsFingerprint.clear();
     m_modelsDocument = EditorDecorationsDocument{};
     m_choosingMode = false;
+    m_hideEmptySceneChooser = false;
     m_panelVisible = false;
     m_selectedCatalogMap = -1;
     SetCursorMode(false);
@@ -3865,6 +3867,13 @@ void EditorApp::HandleKeyEvent(const EditorEvent &event)
         m_keys[keyIndex] = event.down;
     }
 
+    if (event.key == EditorKey::Escape && !event.down && m_escapeForwardedToUi)
+    {
+        m_escapeForwardedToUi = false;
+        m_ui.HandleEvent(event);
+        return;
+    }
+
     if (!event.down || event.repeat)
     {
         return;
@@ -3895,6 +3904,7 @@ void EditorApp::HandleKeyEvent(const EditorEvent &event)
 void EditorApp::HandleFocusLost()
 {
     m_hasFocus = false;
+    m_escapeForwardedToUi = false;
     std::fill(std::begin(m_keys), std::end(m_keys), false);
 
     m_looking = false;
@@ -4000,7 +4010,10 @@ void EditorApp::HandleEvent(const EditorEvent &event)
         return;
     }
 
-    if (m_showPanel || HasModalOpen())
+    const bool forwardToUi = m_showPanel || HasModalOpen();
+    const bool isEscapeKey =
+        event.type == EditorEventType::Key && event.key == EditorKey::Escape;
+    if (forwardToUi && !isEscapeKey)
     {
         m_ui.HandleEvent(event);
     }
@@ -7711,6 +7724,19 @@ void EditorApp::DrawGlobalSettings()
         LogRect("water rt_water_color");
         ImGui::ColorEdit3("Acid colour", settings.acidColor);
         LogRect("water rt_acid_color");
+        ImGui::Separator();
+        ImGui::Checkbox("Water caustics##enabled", &settings.causticsEnabled);
+        LogRect("water rt_caustics");
+        ImGui::SliderFloat("Caustics intensity", &settings.causticsIntensity, 0.0f, 4.0f, "%.2f");
+        LogRect("water rt_caustics_intensity");
+        ImGui::SliderFloat("Reflected caustics", &settings.causticsReflectedIntensity, 0.0f, 3.0f, "%.2f");
+        LogRect("water rt_caustics_reflected");
+        ImGui::SliderFloat("Caustics scale", &settings.causticsScale, 0.25f, 4.0f, "%.2f");
+        LogRect("water rt_caustics_scale");
+        ImGui::SliderFloat("Caustics dispersion", &settings.causticsDispersion, 0.0f, 2.0f, "%.2f");
+        LogRect("water rt_caustics_dispersion");
+        ImGui::SliderFloat("Caustics max distance", &settings.causticsMaxDistance, 1.0f, 32.0f, "%.1f m");
+        LogRect("water rt_caustics_max_distance");
     }
 
     if (DrawLevelFogSection(settings, openGroup, [this](const char *name) { LogRect(name); }))
@@ -12000,12 +12026,14 @@ struct EditorLaunchConfig
     int32_t physicsCut = -1;
     std::string modelsOverride;
     std::string screenshotPath;
+    std::string cameraOverride;
     uint32_t maxFrames = 0;
     bool hasScene = false;
     bool hasShaders = false;
     bool hasBlueNoise = false;
     bool noPanel = false;
     bool physicsGrey = false;
+    bool noTextures = false;
 };
 
 struct StringFlagBinding
@@ -12014,6 +12042,36 @@ struct StringFlagBinding
     std::string *target;
     bool *seenFlag;
 };
+
+bool ParseCameraOverride(const std::string &spec, float outPos[3], float &outYawRad,
+                         float &outPitchRad)
+{
+    if (spec.empty())
+    {
+        return false;
+    }
+
+    float values[5] = {};
+    const char *cursor = spec.c_str();
+    for (int idx = 0; idx < 5; idx++)
+    {
+        char *end = nullptr;
+        values[idx] = std::strtof(cursor, &end);
+        const char expectedSep = (idx < 4) ? ',' : '\0';
+        if (end == cursor || *end != expectedSep)
+        {
+            return false;
+        }
+        cursor = (idx < 4) ? (end + 1) : end;
+    }
+
+    outPos[0] = values[0];
+    outPos[1] = values[1];
+    outPos[2] = values[2];
+    outYawRad = values[3] * 0.01745329252f;
+    outPitchRad = values[4] * 0.01745329252f;
+    return true;
+}
 
 void ParseEditorCliArgs(const std::vector<std::string> &args, EditorLaunchConfig &config)
 {
@@ -12029,6 +12087,7 @@ void ParseEditorCliArgs(const std::vector<std::string> &args, EditorLaunchConfig
         { "--physics-model", &config.physicsModel, nullptr },
         { "--models", &config.modelsOverride, nullptr },
         { "--screenshot", &config.screenshotPath, nullptr },
+        { "--camera", &config.cameraOverride, nullptr },
     };
 
     for (size_t i = 1; i < args.size(); i++)
@@ -12043,6 +12102,11 @@ void ParseEditorCliArgs(const std::vector<std::string> &args, EditorLaunchConfig
         if (argument == "--physics-grey")
         {
             config.physicsGrey = true;
+            continue;
+        }
+        if (argument == "--no-textures")
+        {
+            config.noTextures = true;
             continue;
         }
 
@@ -12238,6 +12302,11 @@ int EditorApp::Run(const std::vector<std::string> &args, int showCommand)
     CreateUi();
     m_window.GetClientSize(m_clientWidth, m_clientHeight);
     InitEditorSessionMode();
+    ParseCameraOverride(config.cameraOverride, m_cameraPosition, m_cameraYaw, m_cameraPitch);
+    if (config.noTextures)
+    {
+        m_settings.noTextures = 1.0f;
+    }
     if (!m_lightModelsInitialized)
     {
         ResetLightModelsToDefault();

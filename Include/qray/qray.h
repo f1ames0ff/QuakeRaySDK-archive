@@ -2454,6 +2454,19 @@ typedef struct QrDrawFrameReflectRefractParams
     QrBool32    glassShadows;
     QrBool32    glassDenoise;
     QrBool32    glassParticles;
+
+    /* Hybrid stylized water & acid caustics (underwater refracted + above-water
+       reflected onto cave vaults/walls from sun and local lights). Active by
+       default when causticsConfigured == 0 using SDK defaults; set
+       causticsConfigured = QR_TRUE to override any field or disable via
+       causticsEnabled = QR_FALSE. */
+    QrBool32    causticsConfigured;
+    QrBool32    causticsEnabled;
+    float       causticsIntensity;            /* overall multiplier, default 1.0 */
+    float       causticsReflectedIntensity;   /* above-water ceiling/wall multiplier, default 1.0 */
+    float       causticsScale;                /* dimensionless pattern scale multiplier, default 1.0 */
+    float       causticsDispersion;           /* chromatic RGB dispersion [0..2], default 1.0 */
+    float       causticsMaxDistance;          /* max distance from water surface (meters), default 12.0 */
 } QrDrawFrameReflectRefractParams;
 
 typedef enum QrRenderUpscaleTechnique

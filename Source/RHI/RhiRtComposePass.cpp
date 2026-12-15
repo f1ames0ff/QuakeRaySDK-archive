@@ -19,6 +19,7 @@
 
 #include "RhiBloomPass.h"
 #include "RhiIdTech8GiPass.h"
+#include "RhiWaterCausticsPass.h"
 #include "RhiDistortionPass.h"
 #include "RhiFrameContext.h"
 #include "RhiExposureHistory.h"
@@ -1534,6 +1535,11 @@ void RhiRtComposePass::SetIdTech8GiPass(RhiIdTech8GiPass *pIdTech8Gi)
     idTech8GiPass = pIdTech8Gi;
 }
 
+void RhiRtComposePass::SetWaterCausticsPass(RhiWaterCausticsPass *pWaterCaustics)
+{
+    waterCausticsPass = pWaterCaustics;
+}
+
 void RhiRtComposePass::SetDistortionPass(RhiDistortionPass *pDistortion)
 {
     distortionPass = pDistortion;
@@ -1611,6 +1617,8 @@ RhiRtComposePass::~RhiRtComposePass()
     giDiffuseDummyCleared = false;
     fallbackGiComposeSet = nullptr;
     fallbackGiComposeLayout = nullptr;
+    fallbackWaterCausticsSet = nullptr;
+    fallbackWaterCausticsLayout = nullptr;
     reactiveDummyTexture = nullptr;
 
     for (nvrhi::ComputePipelineHandle &pipeline : atrousPipelines)
@@ -1802,6 +1810,11 @@ bool RhiRtComposePass::Create(nvrhi::IDevice *pDevice,
         return false;
     }
 
+    if (!CreateFallbackWaterCausticsLayout())
+    {
+        return false;
+    }
+
     {
         nvrhi::BindingLayoutDesc desc;
         desc.visibility = nvrhi::ShaderType::Compute;
@@ -1911,11 +1924,13 @@ bool RhiRtComposePass::Create(nvrhi::IDevice *pDevice,
     }
 
     nvrhi::IBindingLayout *const activeGiComposeLayout = GetActiveGiComposeLayout();
+    nvrhi::IBindingLayout *const activeWaterCausticsLayout = GetActiveWaterCausticsLayout();
 
     gradientReprojectPipeline = CreateComposePipeline(device, gradientReprojectShader,
                                                       { gradientReprojectFramebufferLayout, uniformLayout });
     adapterPipeline = CreateComposePipeline(device, adapterShader,
-                                            { adapterFramebufferLayout, uniformLayout, activeGiComposeLayout });
+                                            { adapterFramebufferLayout, uniformLayout,
+                                              activeGiComposeLayout, activeWaterCausticsLayout });
     gradientImgPipeline = CreateComposePipeline(device, gradientImgShader,
                                                 { gradientImgFramebufferLayout, uniformLayout });
     gradientAtrousPipeline = CreateComposePipeline(device, gradientAtrousShader,
@@ -1931,7 +1946,7 @@ bool RhiRtComposePass::Create(nvrhi::IDevice *pDevice,
     {
         atrousPipelines[i] = CreateComposePipeline(device, atrousIterationShaders[i],
                                                    { atrousFramebufferLayout, uniformLayout,
-                                                     activeGiComposeLayout });
+                                                     activeGiComposeLayout, activeWaterCausticsLayout });
     }
 
     interleavePipeline = CreateComposePipeline(device, interleaveShader,
@@ -2086,6 +2101,11 @@ bool RhiRtComposePass::CreateDummyResources()
         {
             return false;
         }
+
+        if (!CreateFallbackWaterCausticsSet())
+        {
+            return false;
+        }
     }
 
     {
@@ -2143,6 +2163,34 @@ bool RhiRtComposePass::CreateFallbackGiComposeSet()
     if (fallbackGiComposeSet == nullptr)
     {
         LogMessage(print, "Warning: RHI: failed to create the compose fallback GI binding set");
+        return false;
+    }
+    return true;
+}
+
+bool RhiRtComposePass::CreateFallbackWaterCausticsLayout()
+{
+    nvrhi::BindingLayoutDesc desc;
+    desc.visibility = nvrhi::ShaderType::Compute;
+    desc.setBindingOffsets(nvrhi::VulkanBindingOffsets().setShaderResourceOffset(0));
+    desc.addItem(nvrhi::BindingLayoutItem::Texture_SRV(0));
+    fallbackWaterCausticsLayout = device->createBindingLayout(desc);
+    if (fallbackWaterCausticsLayout == nullptr)
+    {
+        LogMessage(print, "Warning: RHI: failed to create the compose fallback water caustics binding layout");
+        return false;
+    }
+    return true;
+}
+
+bool RhiRtComposePass::CreateFallbackWaterCausticsSet()
+{
+    nvrhi::BindingSetDesc desc;
+    desc.addItem(nvrhi::BindingSetItem::Texture_SRV(0, opticalDummyTexture));
+    fallbackWaterCausticsSet = device->createBindingSet(desc, fallbackWaterCausticsLayout);
+    if (fallbackWaterCausticsSet == nullptr)
+    {
+        LogMessage(print, "Warning: RHI: failed to create the compose fallback water caustics binding set");
         return false;
     }
     return true;
@@ -2239,6 +2287,28 @@ nvrhi::IBindingSet *RhiRtComposePass::GetGiComposeSetForFrame(uint32_t frameInde
         }
     }
     return fallbackGiComposeSet.Get();
+}
+
+nvrhi::IBindingLayout *RhiRtComposePass::GetActiveWaterCausticsLayout() const
+{
+    if (waterCausticsPass != nullptr && waterCausticsPass->GetComposeBindingLayout() != nullptr)
+    {
+        return waterCausticsPass->GetComposeBindingLayout().Get();
+    }
+    return fallbackWaterCausticsLayout.Get();
+}
+
+nvrhi::IBindingSet *RhiRtComposePass::GetWaterCausticsSetForFrame(uint32_t frameIndex) const
+{
+    if (waterCausticsPass != nullptr && waterCausticsPass->IsCreated())
+    {
+        nvrhi::BindingSetHandle set = waterCausticsPass->GetComposeBindingSet(frameIndex);
+        if (set != nullptr)
+        {
+            return set.Get();
+        }
+    }
+    return fallbackWaterCausticsSet.Get();
 }
 
 void RhiRtComposePass::CaptureGiScreenRadianceIfActive(nvrhi::ICommandList *pCommandList,
@@ -2742,14 +2812,16 @@ void RhiRtComposePass::Render(const RenderInputs &inputs)
     // so it either composites the raw ReSTIR signal into Q2_COLOR or anti-fireflies it into the
     // ASVGF channel images the chain below filters (Q2Denoiser.cpp:410-426).
     nvrhi::IBindingSet *const giComposeSet = GetGiComposeSetForFrame(inputs.frameIndex);
+    nvrhi::IBindingSet *const waterCausticsSet = GetWaterCausticsSetForFrame(inputs.frameIndex);
 
     inputs.timerSink.Begin(pCommandList, rhi::IDTECH8_TIMER_COMPOSE_TEMPORAL);
-    RecordDispatch(pCommandList, adapterPipeline, { target.adapterSet, target.uniformSet, giComposeSet },
+    RecordDispatch(pCommandList, adapterPipeline,
+                   { target.adapterSet, target.uniformSet, giComposeSet, waterCausticsSet },
                    groupsX, groupsY, 1);
 
     if (inputs.filterEnabled)
     {
-        RecordAsvgfDenoiser(pCommandList, target, dims, giComposeSet, inputs.timerSink);
+        RecordAsvgfDenoiser(pCommandList, target, dims, giComposeSet, waterCausticsSet, inputs.timerSink);
     }
     else
     {
@@ -2904,12 +2976,13 @@ void RhiRtComposePass::RecordGradientDenoisePasses(nvrhi::ICommandList *pCommand
 void RhiRtComposePass::RecordAtrousHfPasses(nvrhi::ICommandList *pCommandList,
                                             Target &target,
                                             const ComposeDispatchDims &dims,
-                                            nvrhi::IBindingSet *pGiComposeSet)
+                                            nvrhi::IBindingSet *pGiComposeSet,
+                                            nvrhi::IBindingSet *pWaterCausticsSet)
 {
     for (uint32_t i = 0; i < COMPUTE_SVGF_ATROUS_ITERATION_COUNT; i++)
     {
         RecordDispatch(pCommandList, atrousPipelines[i],
-                       { target.atrousSet, target.uniformSet, pGiComposeSet },
+                       { target.atrousSet, target.uniformSet, pGiComposeSet, pWaterCausticsSet },
                        dims.groupsX, dims.groupsY, 1);
 
         if (i < COMPUTE_SVGF_ATROUS_ITERATION_COUNT - 1)
@@ -2927,6 +3000,7 @@ void RhiRtComposePass::RecordAsvgfDenoiser(nvrhi::ICommandList *pCommandList,
                                            Target &target,
                                            const ComposeDispatchDims &dims,
                                            nvrhi::IBindingSet *pGiComposeSet,
+                                           nvrhi::IBindingSet *pWaterCausticsSet,
                                            const rhi::SubpassTimerSink &timerSink)
 {
     RecordGradientDenoisePasses(pCommandList, target, dims);
@@ -2955,7 +3029,7 @@ void RhiRtComposePass::RecordAsvgfDenoiser(nvrhi::ICommandList *pCommandList,
         }
     }
 
-    RecordAtrousHfPasses(pCommandList, target, dims, pGiComposeSet);
+    RecordAtrousHfPasses(pCommandList, target, dims, pGiComposeSet, pWaterCausticsSet);
 }
 
 void RhiRtComposePass::RenderGradientReproject(nvrhi::ICommandList *pCommandList,
