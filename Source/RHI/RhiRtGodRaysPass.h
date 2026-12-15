@@ -487,6 +487,8 @@ private:
         // RenderReflections. The wraps and sets above stay valid across the reflect/refract block
         // in between; this flag is what keeps the second call safe against a missing input call.
         bool reflectionsPending = false;
+        bool sunReflectionsPending = false;
+        bool volumeShaftsPending = false;
         bool halfResLightShafts = false;
     };
 

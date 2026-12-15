@@ -108,7 +108,7 @@ constexpr GodRaysFramebufferBinding FILTER_FRAMEBUFFER_BINDINGS[FILTER_FRAMEBUFF
     { RhiRtGodRaysPass::IMAGE_SURFACE_POSITION,  false }, // raw 143 framebufSurfacePosition_Sampled
 };
 
-constexpr uint32_t ACCUM_FRAMEBUFFER_BINDING_COUNT = 6;
+constexpr uint32_t ACCUM_FRAMEBUFFER_BINDING_COUNT = 7;
 constexpr GodRaysFramebufferBinding ACCUM_FRAMEBUFFER_BINDINGS[ACCUM_FRAMEBUFFER_BINDING_COUNT] =
 {
     { RhiRtGodRaysPass::IMAGE_DEPTH_WORLD,      false },
@@ -117,6 +117,7 @@ constexpr GodRaysFramebufferBinding ACCUM_FRAMEBUFFER_BINDINGS[ACCUM_FRAMEBUFFER
     { RhiRtGodRaysPass::IMAGE_NORMAL_PREV,      false },
     { RhiRtGodRaysPass::IMAGE_DEPTH_WORLD_PREV, false },
     { RhiRtGodRaysPass::IMAGE_MOTION,           false },
+    { RhiRtGodRaysPass::IMAGE_Q2_VIEW_DEPTH,    false },
 };
 
 constexpr uint32_t BLUR_FRAMEBUFFER_BINDING_COUNT = 1;
@@ -1839,14 +1840,16 @@ bool RhiRtGodRaysPass::RecordActiveRenderInput(const RenderInputs &inputs,
     AnnounceFrameImages(inputs.pCommandList, target);
     ClearLightShaftScratch(inputs.pCommandList);
 
-    if (volumeShaftsActive)
+    const bool sunRefl = sunGodRaysActive && params.godRaysEnabled != 0u && inputs.traceReflections;
+    const bool volumeRefl = volumeShaftsActive && inputs.traceReflections;
+    const bool reflectionsFollow = sunRefl || volumeRefl;
+
+    if (volumeShaftsActive && !volumeRefl)
     {
         RecordVolumeShaftsDispatch(inputs.pCommandList, inputs.frameIndex, target,
                                    inputs.width, inputs.height, halfRes);
     }
 
-    const bool reflectionsFollow =
-        sunGodRaysActive && params.godRaysEnabled != 0u && inputs.traceReflections;
     RecordSunPrimaryAndFilter(inputs, target, halfRes, sunGodRaysActive, reflectionsFollow);
 
     for (uint32_t i = 0; i < GOD_RAYS_RESTORE_IMAGE_COUNT; i++)
@@ -1855,6 +1858,8 @@ bool RhiRtGodRaysPass::RecordActiveRenderInput(const RenderInputs &inputs,
     }
 
     target.reflectionsPending = reflectionsFollow;
+    target.sunReflectionsPending = sunRefl;
+    target.volumeShaftsPending = volumeRefl;
     return reflectionsFollow;
 }
 
@@ -1870,6 +1875,8 @@ bool RhiRtGodRaysPass::RenderInput(const RenderInputs &inputs)
     // leave nothing for RenderReflections, and a stale flag of an earlier frame must never arm a
     // second call for this one.
     targets[inputs.frameIndex].reflectionsPending = false;
+    targets[inputs.frameIndex].sunReflectionsPending = false;
+    targets[inputs.frameIndex].volumeShaftsPending = false;
 
     Target *pTarget = PrepareFrame(inputs.frameIndex, inputs.pFramebuffers, inputs.width, inputs.height,
                                    inputs.pUniformBuffer);
@@ -1931,7 +1938,11 @@ void RhiRtGodRaysPass::RenderReflections(nvrhi::ICommandList *pCommandList,
         }
         return;
     }
+    const bool runSunRefl = targets[frameIndex].sunReflectionsPending;
+    const bool runVolumeShafts = targets[frameIndex].volumeShaftsPending;
     targets[frameIndex].reflectionsPending = false;
+    targets[frameIndex].sunReflectionsPending = false;
+    targets[frameIndex].volumeShaftsPending = false;
 
     // The static sets and the frame's sets the input call prepared. Re-running the preparation is
     // idempotent and keeps this entry point's own validation, so a shadow map, a blue-noise texture
@@ -1948,8 +1959,17 @@ void RhiRtGodRaysPass::RenderReflections(nvrhi::ICommandList *pCommandList,
     }
 
     Target &target = *pTarget;
+    if (runVolumeShafts && !PrepareLightShaftVolumeSet(target, frameIndex, pCommandList))
+    {
+        return;
+    }
 
     AnnounceFrameImages(pCommandList, target);
+
+    if (runVolumeShafts)
+    {
+        RecordVolumeShaftsDispatch(pCommandList, frameIndex, target, width, height, target.halfResLightShafts);
+    }
 
     // The reflected-segment accumulation (passIndex 1), only while the host's
     // `params.godRaysEnabled` still says the shader is not on the clear path (the input call's
@@ -1958,7 +1978,7 @@ void RhiRtGodRaysPass::RenderReflections(nvrhi::ICommandList *pCommandList,
     // reflect/refract pass in between does not touch image 63 - and documents the write -> read
     // ordering of the accumulation (the backend also re-requires the UAV-binding set on every state
     // set, vulkan-state-tracking.cpp:111).
-    if (params.godRaysEnabled != 0)
+    if (runSunRefl && params.godRaysEnabled != 0)
     {
         RequireImageUnorderedAccess(pCommandList, target, IMAGE_GOD_RAYS);
 
@@ -2118,6 +2138,8 @@ void RhiRtGodRaysPass::ReleaseTarget(Target &target)
     // A released frame has no recorded input to continue from; a resize between the two entry
     // points therefore disarms the reflected half.
     target.reflectionsPending = false;
+    target.sunReflectionsPending = false;
+    target.volumeShaftsPending = false;
 }
 
 bool RhiRtGodRaysPass::LoadShader(const char *pFileName, nvrhi::ShaderType type, nvrhi::ShaderHandle &result)

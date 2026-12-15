@@ -2546,6 +2546,7 @@ void EditorSceneRuntime::PopulateDrawFrame(QrInstance instance, const float view
     outFrameParams.postEffects.pDistortion = &outFrameParams.distortion;
     outFrameParams.postEffects.pMotionBlur = &outFrameParams.motionBlur;
     outFrameParams.postEffects.pWaterDrops = &outFrameParams.waterDrops;
+    outFrameParams.postEffects.pUnderwater = &outFrameParams.underwater;
 
     ioDraw.pSkyParams = &outFrameParams.sky;
     ioDraw.pTonemappingParams = &outFrameParams.tonemap;

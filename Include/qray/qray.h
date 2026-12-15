@@ -44,7 +44,7 @@
 
 #define QR_API_VERSION "1.12.0000"
 /* Keep in sync with project(qray_renderer VERSION ...) in renderer/CMakeLists.txt. */
-#define QR_SDK_VERSION "0.89.1"
+#define QR_SDK_VERSION "0.89.2"
 
 #define QR_SPATIAL_CONVENTION_VERSION 2
 
@@ -2370,6 +2370,16 @@ typedef struct QrDistortionPrimitive
 
 #define QR_MAX_DISTORTION_PRIMITIVES 64
 
+typedef struct QrPostEffectsUnderwaterParams
+{
+    QrBool32    isActive;           /* 0 disables underwater murk, particles, and blur */
+    float       murkIntensity;      /* [0..2], default 1.0 */
+    float       murkDensity;        /* [0..3], default 1.0 */
+    float       blurStrength;       /* [0..2], default 1.0 */
+    float       particleIntensity;  /* [0..2], default 1.0 */
+    float       particleDensity;    /* [0..2], default 1.0 */
+} QrPostEffectsUnderwaterParams;
+
 typedef struct QrDrawFramePostEffectsParams
 {
     const QrPostEffectWipe                  *pWipe;
@@ -2395,6 +2405,7 @@ typedef struct QrDrawFramePostEffectsParams
     const QrPostEffectsWaterDropsParams     *pAcidDrops;
     const QrPostEffectsScreenDropsParams    *pScreenDrops;
     const QrPostEffectsScreenLiquidsParams  *pScreenLiquids;
+    const QrPostEffectsUnderwaterParams     *pUnderwater;
 } QrDrawFramePostEffectsParams;
 
 typedef enum QrMediaType
