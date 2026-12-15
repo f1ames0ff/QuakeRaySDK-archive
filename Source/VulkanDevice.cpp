@@ -2586,6 +2586,18 @@ void VulkanDevice::WaitForFrameGenerationSlotIfNeeded(uint32_t frameIndex,
     }
 }
 
+static void PopulateWaterCausticsFrameInputs(const QrDrawFrameInfo &drawInfo,
+                                             const ShGlobalUniform *globalUniform,
+                                             NvrhiFrameSkeleton::SkyFrameInputs &sky)
+{
+    const float currentTime = globalUniform != nullptr ? globalUniform->time : drawInfo.currentTime;
+    sky.waterCaustics = ResolveWaterCausticsSettings(
+        drawInfo.pReflectRefractParams,
+        currentTime,
+        sky.liquidWaves.sceneUp,
+        1.0f);
+}
+
 bool VulkanDevice::RenderThroughRhi(const QrDrawFrameInfo &drawInfo)
 {
     if (nvrhiFrameSkeleton == nullptr || nvrhiFrameSkeleton->IsUnavailable())
@@ -2734,11 +2746,7 @@ bool VulkanDevice::RenderThroughRhi(const QrDrawFrameInfo &drawInfo)
     sky.surfaceStains = particleFrame.stains;
     sky.liquidWaves = particleFrame.liquidWaves;
     sky.gpuParticles = particleFrame.inputs;
-    sky.waterCaustics = ResolveWaterCausticsSettings(
-        drawInfo.pReflectRefractParams,
-        globalUniform != nullptr ? globalUniform->time : drawInfo.currentTime,
-        sky.liquidWaves.sceneUp,
-        1.0f);
+    PopulateWaterCausticsFrameInputs(drawInfo, globalUniform, sky);
 
     sky.renderResolution = &renderResolution;
     sky.cameraNear = drawInfo.cameraNear;

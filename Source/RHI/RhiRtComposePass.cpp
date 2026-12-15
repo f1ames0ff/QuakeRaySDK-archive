@@ -1670,72 +1670,8 @@ RhiRtComposePass::~RhiRtComposePass()
     gradientReprojectShader = nullptr;
 }
 
-bool RhiRtComposePass::Create(nvrhi::IDevice *pDevice,
-                              rhi::RhiFrameContext *pFrameContext,
-                              const Tonemapping *pTonemapping,
-                              const char *pShaderFolderPath,
-                              PrintFunction pfnPrint)
+bool RhiRtComposePass::CreateComposeBindingLayouts()
 {
-    if (created)
-    {
-        return true;
-    }
-
-    device = pDevice;
-    print = std::move(pfnPrint);
-    shaderFolderPath = pShaderFolderPath != nullptr ? pShaderFolderPath : "";
-    frameContext = pFrameContext;
-
-    if (device == nullptr)
-    {
-        LogMessage(print, "Warning: RHI: the compose pass needs an RHI device");
-        return false;
-    }
-
-    if (frameContext == nullptr || !frameContext->IsCreated())
-    {
-        LogMessage(print, "Warning: RHI: the compose pass needs the frame context of the RHI layer");
-        return false;
-    }
-
-    // The engine tonemapping object is what the exposure chain writes and the final composition
-    // reads; without it the module has no ShTonemapping buffer to bind and the chain would produce
-    // the NaN the class comment warns about, so a missing object makes the pass unusable.
-    if (pTonemapping == nullptr)
-    {
-        LogMessage(print, "Warning: RHI: the compose pass needs the engine tonemapping object");
-        return false;
-    }
-
-    // The widest pipeline declares three binding layouts (the two push-constant iterations), so the
-    // pinned NVRHI's binding-layout cap does not matter here and the module has no
-    // `c_MaxBindingLayouts` guard: the RT passes' twelve-layout pipelines are the only users of
-    // the raised cap (third_party/nvrhi-max-binding-layouts.patch).
-
-    if (!LoadShader(GRADIENT_REPROJECT_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, gradientReprojectShader) ||
-        !LoadShader(ADAPTER_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, adapterShader) ||
-        !LoadShader(GRADIENT_IMG_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, gradientImgShader) ||
-        !LoadShader(GRADIENT_ATROUS_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, gradientAtrousShader) ||
-        !LoadShader(TEMPORAL_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, temporalShader) ||
-        !LoadShader(ATROUS_LF_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, atrousLfShader) ||
-        !LoadShader(ATROUS_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, atrousShader) ||
-        !LoadShader(INTERLEAVE_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, interleaveShader) ||
-        !LoadShader(HISTOGRAM_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, histogramShader) ||
-        !LoadShader(AVERAGE_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, averageShader) ||
-        !LoadShader(CHECKERBOARD_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, checkerboardShader) ||
-        !LoadShader(PREPARE_HDR_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, prepareHdrShader) ||
-        !LoadShader(GLASS_BLUR_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, glassBlurShader) ||
-        !LoadShader(PREPARE_FINAL_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, prepareFinalShader) ||
-        !LoadShader(TAAU_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, taauShader))
-    {
-        return false;
-    }
-
-    // The twelve exact set-0 layouts: 27, 17, 8, 4, 30, 7, 23, 3, 1, 7, 16 and 6 items, Compute
-    // visibility, SRV offset 124, UAV offset 0 and sampler offset 248. A union layout or a shared
-    // set would fail the exact-set rule (validation-device.cpp:1855-1871), and the primary pass's
-    // AllRayTracing uniform layout would leave the compute stage undeclared, so each pass owns its
-    // own layout handle here.
     gradientReprojectFramebufferLayout =
         CreateFramebufferLayout(device, GRADIENT_REPROJECT_BINDINGS, GRADIENT_REPROJECT_BINDING_COUNT);
     adapterFramebufferLayout =
@@ -1840,6 +1776,80 @@ bool RhiRtComposePass::Create(nvrhi::IDevice *pDevice,
         desc.visibility = nvrhi::ShaderType::Compute;
 
         emptyLayout = device->createBindingLayout(desc);
+    }
+
+    return true;
+}
+
+bool RhiRtComposePass::Create(nvrhi::IDevice *pDevice,
+                              rhi::RhiFrameContext *pFrameContext,
+                              const Tonemapping *pTonemapping,
+                              const char *pShaderFolderPath,
+                              PrintFunction pfnPrint)
+{
+    if (created)
+    {
+        return true;
+    }
+
+    device = pDevice;
+    print = std::move(pfnPrint);
+    shaderFolderPath = pShaderFolderPath != nullptr ? pShaderFolderPath : "";
+    frameContext = pFrameContext;
+
+    if (device == nullptr)
+    {
+        LogMessage(print, "Warning: RHI: the compose pass needs an RHI device");
+        return false;
+    }
+
+    if (frameContext == nullptr || !frameContext->IsCreated())
+    {
+        LogMessage(print, "Warning: RHI: the compose pass needs the frame context of the RHI layer");
+        return false;
+    }
+
+    // The engine tonemapping object is what the exposure chain writes and the final composition
+    // reads; without it the module has no ShTonemapping buffer to bind and the chain would produce
+    // the NaN the class comment warns about, so a missing object makes the pass unusable.
+    if (pTonemapping == nullptr)
+    {
+        LogMessage(print, "Warning: RHI: the compose pass needs the engine tonemapping object");
+        return false;
+    }
+
+    // The widest pipeline declares three binding layouts (the two push-constant iterations), so the
+    // pinned NVRHI's binding-layout cap does not matter here and the module has no
+    // `c_MaxBindingLayouts` guard: the RT passes' twelve-layout pipelines are the only users of
+    // the raised cap (third_party/nvrhi-max-binding-layouts.patch).
+
+    if (!LoadShader(GRADIENT_REPROJECT_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, gradientReprojectShader) ||
+        !LoadShader(ADAPTER_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, adapterShader) ||
+        !LoadShader(GRADIENT_IMG_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, gradientImgShader) ||
+        !LoadShader(GRADIENT_ATROUS_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, gradientAtrousShader) ||
+        !LoadShader(TEMPORAL_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, temporalShader) ||
+        !LoadShader(ATROUS_LF_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, atrousLfShader) ||
+        !LoadShader(ATROUS_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, atrousShader) ||
+        !LoadShader(INTERLEAVE_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, interleaveShader) ||
+        !LoadShader(HISTOGRAM_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, histogramShader) ||
+        !LoadShader(AVERAGE_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, averageShader) ||
+        !LoadShader(CHECKERBOARD_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, checkerboardShader) ||
+        !LoadShader(PREPARE_HDR_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, prepareHdrShader) ||
+        !LoadShader(GLASS_BLUR_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, glassBlurShader) ||
+        !LoadShader(PREPARE_FINAL_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, prepareFinalShader) ||
+        !LoadShader(TAAU_SHADER_FILE_NAME, nvrhi::ShaderType::Compute, taauShader))
+    {
+        return false;
+    }
+
+    // The twelve exact set-0 layouts: 27, 17, 8, 4, 30, 7, 23, 3, 1, 7, 16 and 6 items, Compute
+    // visibility, SRV offset 124, UAV offset 0 and sampler offset 248. A union layout or a shared
+    // set would fail the exact-set rule (validation-device.cpp:1855-1871), and the primary pass's
+    // AllRayTracing uniform layout would leave the compute stage undeclared, so each pass owns its
+    // own layout handle here.
+    if (!CreateComposeBindingLayouts())
+    {
+        return false;
     }
 
     // Set 4: the sampled volumetric volume at raw binding 1 and its sampler at raw binding 2

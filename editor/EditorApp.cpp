@@ -7651,6 +7651,44 @@ void DrawLegacyCosmicAndPlanetsSection(EditorRenderSettings &settings, ImGuiTree
     }
 }
 
+void DrawWaterAndAcidSection(EditorRenderSettings &settings,
+                             ImGuiTreeNodeFlags openGroup,
+                             const std::function<void(const char *)> &logRect)
+{
+    if (!ImGui::CollapsingHeader("Water / Acid", openGroup))
+    {
+        return;
+    }
+
+    // The look every `water` and `acid` surface shares: which surface is one is a
+    // property of its material, the way the game splits the two.
+    ImGui::SliderFloat("Wave speed", &settings.waterSpeed, 0.0f, 2.0f, "%.2f");
+    logRect("water rt_water_speed");
+    ImGui::SliderFloat("Wave strength", &settings.waterNormalStrength, 0.0f, 4.0f, "%.2f");
+    logRect("water rt_water_normal_strength");
+    ImGui::SliderFloat("Wave sharpness", &settings.waterNormalSharpness, 0.0f, 16.0f, "%.2f");
+    logRect("water rt_water_normal_sharpness");
+    ImGui::SliderFloat("Wave scale", &settings.waterScale, 0.0f, 4.0f, "%.2f");
+    logRect("water rt_water_scale");
+    ImGui::ColorEdit3("Water colour", settings.waterColor);
+    logRect("water rt_water_color");
+    ImGui::ColorEdit3("Acid colour", settings.acidColor);
+    logRect("water rt_acid_color");
+    ImGui::Separator();
+    ImGui::Checkbox("Water caustics##enabled", &settings.causticsEnabled);
+    logRect("water rt_caustics");
+    ImGui::SliderFloat("Caustics intensity", &settings.causticsIntensity, 0.0f, 4.0f, "%.2f");
+    logRect("water rt_caustics_intensity");
+    ImGui::SliderFloat("Reflected caustics", &settings.causticsReflectedIntensity, 0.0f, 3.0f, "%.2f");
+    logRect("water rt_caustics_reflected");
+    ImGui::SliderFloat("Caustics scale", &settings.causticsScale, 0.25f, 4.0f, "%.2f");
+    logRect("water rt_caustics_scale");
+    ImGui::SliderFloat("Caustics dispersion", &settings.causticsDispersion, 0.0f, 2.0f, "%.2f");
+    logRect("water rt_caustics_dispersion");
+    ImGui::SliderFloat("Caustics max distance", &settings.causticsMaxDistance, 1.0f, 32.0f, "%.1f m");
+    logRect("water rt_caustics_max_distance");
+}
+
 bool DrawLevelFogSection(EditorRenderSettings &settings,
                          ImGuiTreeNodeFlags openGroup,
                          const std::function<void(const char *)> &logRect)
@@ -7814,36 +7852,7 @@ void EditorApp::DrawGlobalSettings()
 
     DrawLegacyTonemapAndHdrSection(settings, openGroup);
 
-    if (ImGui::CollapsingHeader("Water / Acid", openGroup))
-    {
-        // The look every `water` and `acid` surface shares: which surface is one is a
-        // property of its material, the way the game splits the two.
-        ImGui::SliderFloat("Wave speed", &settings.waterSpeed, 0.0f, 2.0f, "%.2f");
-        LogRect("water rt_water_speed");
-        ImGui::SliderFloat("Wave strength", &settings.waterNormalStrength, 0.0f, 4.0f, "%.2f");
-        LogRect("water rt_water_normal_strength");
-        ImGui::SliderFloat("Wave sharpness", &settings.waterNormalSharpness, 0.0f, 16.0f, "%.2f");
-        LogRect("water rt_water_normal_sharpness");
-        ImGui::SliderFloat("Wave scale", &settings.waterScale, 0.0f, 4.0f, "%.2f");
-        LogRect("water rt_water_scale");
-        ImGui::ColorEdit3("Water colour", settings.waterColor);
-        LogRect("water rt_water_color");
-        ImGui::ColorEdit3("Acid colour", settings.acidColor);
-        LogRect("water rt_acid_color");
-        ImGui::Separator();
-        ImGui::Checkbox("Water caustics##enabled", &settings.causticsEnabled);
-        LogRect("water rt_caustics");
-        ImGui::SliderFloat("Caustics intensity", &settings.causticsIntensity, 0.0f, 4.0f, "%.2f");
-        LogRect("water rt_caustics_intensity");
-        ImGui::SliderFloat("Reflected caustics", &settings.causticsReflectedIntensity, 0.0f, 3.0f, "%.2f");
-        LogRect("water rt_caustics_reflected");
-        ImGui::SliderFloat("Caustics scale", &settings.causticsScale, 0.25f, 4.0f, "%.2f");
-        LogRect("water rt_caustics_scale");
-        ImGui::SliderFloat("Caustics dispersion", &settings.causticsDispersion, 0.0f, 2.0f, "%.2f");
-        LogRect("water rt_caustics_dispersion");
-        ImGui::SliderFloat("Caustics max distance", &settings.causticsMaxDistance, 1.0f, 32.0f, "%.1f m");
-        LogRect("water rt_caustics_max_distance");
-    }
+    DrawWaterAndAcidSection(settings, openGroup, [this](const char *name) { LogRect(name); });
 
     if (DrawLevelFogSection(settings, openGroup, [this](const char *name) { LogRect(name); }))
     {

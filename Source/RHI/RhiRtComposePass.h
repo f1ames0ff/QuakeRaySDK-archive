@@ -583,6 +583,7 @@ private:
                               nvrhi::IBindingSet *pGiComposeSet,
                               nvrhi::IBindingSet *pWaterCausticsSet);
     bool CreateAtrousSpecializations();
+    bool CreateComposeBindingLayouts();
     bool CreateFallbackGiComposeLayout();
     bool CreateFallbackGiComposeSet();
     bool CreateFallbackWaterCausticsLayout();

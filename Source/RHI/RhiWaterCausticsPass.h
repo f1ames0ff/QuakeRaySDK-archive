@@ -202,8 +202,36 @@ private:
     bool EnsureRenderTargets(uint32_t width, uint32_t height);
     void RetireFrameTexturesAndSets();
     void ClearPendingResources(nvrhi::ICommandList *pCommandList, uint32_t frameIndex);
+    struct CausticsFbCapture
+    {
+        std::array<VkImage, FB_INPUT_COUNT> images = {};
+        std::array<VkImageView, FB_INPUT_COUNT> views = {};
+        std::array<VkFormat, FB_INPUT_COUNT> formats = {};
+        VkExtent2D extent = {};
+        bool changed = false;
+    };
+    bool CollectCausticsFramebufferChanges(const FrameTarget &target,
+                                           uint32_t frameIndex,
+                                           const RenderInputs &inputs,
+                                           CausticsFbCapture &outCapture) const;
+    void RetireFramebufferResources(FrameTarget &target);
+    bool WrapCausticsFramebufferImages(FrameTarget &target, const CausticsFbCapture &capture);
     bool EnsureFramebufferWraps(FrameTarget &target, uint32_t frameIndex, const RenderInputs &inputs);
+    bool EnsureTlasSet(FrameTarget &target, nvrhi::rt::IAccelStruct *topLevel);
+    bool EnsureUniformSet(FrameTarget &target, nvrhi::IBuffer *uniformBuffer);
+    bool EnsureVertexDataSet(FrameTarget &target,
+                             const std::array<nvrhi::IBuffer *, VERTEX_DATA_BUFFER_COUNT> &vBuffers);
     bool PrepareSharedSets(FrameTarget &target, const RenderInputs &inputs);
+    bool PrepareRenderBindings(nvrhi::ICommandList *pCommandList,
+                               uint32_t frameIndex,
+                               const RenderInputs &inputs,
+                               nvrhi::BindingSetHandle &outLightSet,
+                               uint32_t &outActiveAtlas);
+    void DispatchCausticsPasses(nvrhi::ICommandList *pCommandList,
+                                uint32_t frameIndex,
+                                const RenderInputs &inputs,
+                                nvrhi::IBindingSet *lightSet,
+                                uint32_t activeAtlas);
     bool PrepareCausticsSets(FrameTarget &target, uint32_t frameIndex);
     bool UploadPoolsIfNeeded(nvrhi::ICommandList *pCommandList,
                              const LiquidWaveBuildResult *pWaveBuild,

@@ -346,27 +346,36 @@ RhiWaterCausticsPass::~RhiWaterCausticsPass()
     Destroy();
 }
 
+namespace
+{
+
+bool HasValidCoreHandles(const RhiWaterCausticsPass::CreateDesc &desc)
+{
+    return desc.device != nullptr && desc.frameContext != nullptr &&
+           desc.frameContext->IsCreated() && desc.textureTable != nullptr &&
+           desc.textureTable->IsCreated() && desc.textureTable->GetLayout() != nullptr &&
+           desc.textureTable->GetTable() != nullptr && desc.shaderFolderPath != nullptr;
+}
+
+bool HasValidPassDependencies(const RhiWaterCausticsPass::CreateDesc &desc)
+{
+    if (desc.primaryPass == nullptr || !desc.primaryPass->IsCreated() ||
+        desc.directPass == nullptr || !desc.directPass->IsCreated())
+    {
+        return false;
+    }
+
+    return desc.primaryPass->GetTlasLayout() != nullptr &&
+           desc.primaryPass->GetUniformLayout() != nullptr &&
+           desc.primaryPass->GetVertexDataLayout() != nullptr &&
+           desc.directPass->GetLightLayout(rhi::LightSetConsumer::WaterCaustics) != nullptr;
+}
+
+} // namespace
+
 bool RhiWaterCausticsPass::ValidateCreateDesc(const CreateDesc &desc) const
 {
-    if (desc.device == nullptr || desc.frameContext == nullptr || !desc.frameContext->IsCreated() ||
-        desc.textureTable == nullptr || !desc.textureTable->IsCreated() ||
-        desc.textureTable->GetLayout() == nullptr || desc.textureTable->GetTable() == nullptr ||
-        desc.primaryPass == nullptr || !desc.primaryPass->IsCreated() ||
-        desc.directPass == nullptr || !desc.directPass->IsCreated() ||
-        desc.shaderFolderPath == nullptr)
-    {
-        return false;
-    }
-
-    if (desc.primaryPass->GetTlasLayout() == nullptr ||
-        desc.primaryPass->GetUniformLayout() == nullptr ||
-        desc.primaryPass->GetVertexDataLayout() == nullptr ||
-        desc.directPass->GetLightLayout(rhi::LightSetConsumer::WaterCaustics) == nullptr)
-    {
-        return false;
-    }
-
-    return true;
+    return HasValidCoreHandles(desc) && HasValidPassDependencies(desc);
 }
 
 bool RhiWaterCausticsPass::CreateShaderAndLayouts(const char *shaderFolderPath)
@@ -766,16 +775,13 @@ void RhiWaterCausticsPass::SkipFrame(nvrhi::ICommandList *pCommandList, uint32_t
     frameActive[frameIndex] = false;
 }
 
-bool RhiWaterCausticsPass::EnsureFramebufferWraps(FrameTarget &target,
-                                                  uint32_t frameIndex,
-                                                  const RenderInputs &inputs)
+bool RhiWaterCausticsPass::CollectCausticsFramebufferChanges(const FrameTarget &target,
+                                                           uint32_t frameIndex,
+                                                           const RenderInputs &inputs,
+                                                           CausticsFbCapture &outCapture) const
 {
     const ResolutionState resState = { inputs.width, inputs.height, inputs.width, inputs.height };
-    std::array<VkImage, FB_INPUT_COUNT> newImages = {};
-    std::array<VkImageView, FB_INPUT_COUNT> newViews = {};
-    std::array<VkFormat, FB_INPUT_COUNT> newFormats = {};
-    VkExtent2D extent = {};
-    bool changed = (target.width != inputs.width || target.height != inputs.height);
+    outCapture.changed = (target.width != inputs.width || target.height != inputs.height);
 
     for (uint32_t i = 0u; i < FB_INPUT_COUNT; i++)
     {
@@ -785,23 +791,26 @@ bool RhiWaterCausticsPass::EnsureFramebufferWraps(FrameTarget &target,
         {
             return false;
         }
-        newImages[i] = img;
-        newViews[i] = view;
-        newFormats[i] = fmt;
-        extent = ext;
-        if (target.fbTextures[i] == nullptr || target.fbImages[i] != img ||
-            target.fbViews[i] != view || target.fbExtent.width != ext.width ||
-            target.fbExtent.height != ext.height)
+        outCapture.images[i] = img;
+        outCapture.views[i] = view;
+        outCapture.formats[i] = fmt;
+        outCapture.extent = ext;
+
+        const bool sameSize =
+            target.fbExtent.width == ext.width && target.fbExtent.height == ext.height;
+        const bool slotMatches = target.fbTextures[i] != nullptr &&
+                                 target.fbImages[i] == img &&
+                                 target.fbViews[i] == view && sameSize;
+        if (!slotMatches)
         {
-            changed = true;
+            outCapture.changed = true;
         }
     }
+    return true;
+}
 
-    if (!changed)
-    {
-        return true;
-    }
-
+void RhiWaterCausticsPass::RetireFramebufferResources(FrameTarget &target)
+{
     if (target.causticsSet != nullptr)
     {
         frameContext->Retire(target.causticsSet);
@@ -812,7 +821,11 @@ bool RhiWaterCausticsPass::EnsureFramebufferWraps(FrameTarget &target,
         frameContext->Retire(target.upsampleSet);
         target.upsampleSet = nullptr;
     }
+}
 
+bool RhiWaterCausticsPass::WrapCausticsFramebufferImages(FrameTarget &target,
+                                                         const CausticsFbCapture &capture)
+{
     for (uint32_t i = 0u; i < FB_INPUT_COUNT; i++)
     {
         if (target.fbTextures[i] != nullptr)
@@ -822,23 +835,114 @@ bool RhiWaterCausticsPass::EnsureFramebufferWraps(FrameTarget &target,
         }
         target.fbTextures[i] = rhi::wrapEngineStorageImage(
             device,
-            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(newImages[i])),
-            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(newViews[i])),
-            newFormats[i],
-            extent.width,
-            extent.height,
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(capture.images[i])),
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(capture.views[i])),
+            capture.formats[i],
+            capture.extent.width,
+            capture.extent.height,
             CAUSTICS_FB_NAMES[i]);
         if (target.fbTextures[i] == nullptr)
         {
             return false;
         }
-        target.fbImages[i] = newImages[i];
-        target.fbViews[i] = newViews[i];
+        target.fbImages[i] = capture.images[i];
+        target.fbViews[i] = capture.views[i];
+    }
+    return true;
+}
+
+bool RhiWaterCausticsPass::EnsureFramebufferWraps(FrameTarget &target,
+                                                  uint32_t frameIndex,
+                                                  const RenderInputs &inputs)
+{
+    CausticsFbCapture capture = {};
+    if (!CollectCausticsFramebufferChanges(target, frameIndex, inputs, capture))
+    {
+        return false;
+    }
+    if (!capture.changed)
+    {
+        return true;
     }
 
-    target.fbExtent = extent;
+    RetireFramebufferResources(target);
+    if (!WrapCausticsFramebufferImages(target, capture))
+    {
+        return false;
+    }
+
+    target.fbExtent = capture.extent;
     target.width = inputs.width;
     target.height = inputs.height;
+    return true;
+}
+
+bool RhiWaterCausticsPass::EnsureTlasSet(FrameTarget &target, nvrhi::rt::IAccelStruct *topLevel)
+{
+    if (target.tlasSet != nullptr && target.topLevelRef == topLevel)
+    {
+        return true;
+    }
+    if (target.tlasSet != nullptr)
+    {
+        frameContext->Retire(target.tlasSet);
+    }
+    nvrhi::BindingSetDesc d;
+    d.addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(
+        BINDING_ACCELERATION_STRUCTURE_MAIN, topLevel));
+    target.tlasSet = device->createBindingSet(d, primaryPass->GetTlasLayout());
+    if (target.tlasSet == nullptr)
+    {
+        return false;
+    }
+    target.topLevelRef = topLevel;
+    return true;
+}
+
+bool RhiWaterCausticsPass::EnsureUniformSet(FrameTarget &target, nvrhi::IBuffer *uniformBuffer)
+{
+    if (target.uniformSet != nullptr && target.uniformBufferRef == uniformBuffer)
+    {
+        return true;
+    }
+    if (target.uniformSet != nullptr)
+    {
+        frameContext->Retire(target.uniformSet);
+    }
+    nvrhi::BindingSetDesc d;
+    d.addItem(nvrhi::BindingSetItem::ConstantBuffer(BINDING_GLOBAL_UNIFORM, uniformBuffer));
+    target.uniformSet = device->createBindingSet(d, primaryPass->GetUniformLayout());
+    if (target.uniformSet == nullptr)
+    {
+        return false;
+    }
+    target.uniformBufferRef = uniformBuffer;
+    return true;
+}
+
+bool RhiWaterCausticsPass::EnsureVertexDataSet(
+    FrameTarget &target,
+    const std::array<nvrhi::IBuffer *, VERTEX_DATA_BUFFER_COUNT> &vBuffers)
+{
+    if (target.vertexDataSet != nullptr && target.vertexBuffers == vBuffers)
+    {
+        return true;
+    }
+    if (target.vertexDataSet != nullptr)
+    {
+        frameContext->Retire(target.vertexDataSet);
+    }
+    nvrhi::BindingSetDesc d;
+    for (uint32_t i = 0u; i < VERTEX_DATA_BUFFER_COUNT; i++)
+    {
+        d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(CAUSTICS_VERTEX_BINDINGS[i], vBuffers[i]));
+    }
+    target.vertexDataSet = device->createBindingSet(d, primaryPass->GetVertexDataLayout());
+    if (target.vertexDataSet == nullptr)
+    {
+        return false;
+    }
+    target.vertexBuffers = vBuffers;
     return true;
 }
 
@@ -860,59 +964,9 @@ bool RhiWaterCausticsPass::PrepareSharedSets(FrameTarget &target, const RenderIn
         return false;
     }
 
-    if (target.tlasSet == nullptr || target.topLevelRef != inputs.topLevel)
-    {
-        if (target.tlasSet != nullptr)
-        {
-            frameContext->Retire(target.tlasSet);
-        }
-        nvrhi::BindingSetDesc d;
-        d.addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(
-            BINDING_ACCELERATION_STRUCTURE_MAIN, inputs.topLevel));
-        target.tlasSet = device->createBindingSet(d, primaryPass->GetTlasLayout());
-        if (target.tlasSet == nullptr)
-        {
-            return false;
-        }
-        target.topLevelRef = inputs.topLevel;
-    }
-
-    if (target.uniformSet == nullptr || target.uniformBufferRef != inputs.uniformBuffer)
-    {
-        if (target.uniformSet != nullptr)
-        {
-            frameContext->Retire(target.uniformSet);
-        }
-        nvrhi::BindingSetDesc d;
-        d.addItem(nvrhi::BindingSetItem::ConstantBuffer(BINDING_GLOBAL_UNIFORM, inputs.uniformBuffer));
-        target.uniformSet = device->createBindingSet(d, primaryPass->GetUniformLayout());
-        if (target.uniformSet == nullptr)
-        {
-            return false;
-        }
-        target.uniformBufferRef = inputs.uniformBuffer;
-    }
-
-    if (target.vertexDataSet == nullptr || target.vertexBuffers != vBuffers)
-    {
-        if (target.vertexDataSet != nullptr)
-        {
-            frameContext->Retire(target.vertexDataSet);
-        }
-        nvrhi::BindingSetDesc d;
-        for (uint32_t i = 0u; i < VERTEX_DATA_BUFFER_COUNT; i++)
-        {
-            d.addItem(nvrhi::BindingSetItem::StructuredBuffer_SRV(CAUSTICS_VERTEX_BINDINGS[i], vBuffers[i]));
-        }
-        target.vertexDataSet = device->createBindingSet(d, primaryPass->GetVertexDataLayout());
-        if (target.vertexDataSet == nullptr)
-        {
-            return false;
-        }
-        target.vertexBuffers = vBuffers;
-    }
-
-    return true;
+    return EnsureTlasSet(target, inputs.topLevel) &&
+           EnsureUniformSet(target, inputs.uniformBuffer) &&
+           EnsureVertexDataSet(target, vBuffers);
 }
 
 bool RhiWaterCausticsPass::PrepareCausticsSets(FrameTarget &target, uint32_t frameIndex)
@@ -1079,47 +1133,31 @@ WaterCausticsHalfGrid RhiWaterCausticsPass::WriteParams(nvrhi::ICommandList *pCo
     return grid;
 }
 
-void RhiWaterCausticsPass::Render(nvrhi::ICommandList *pCommandList,
-                                  uint32_t frameIndex,
-                                  const RenderInputs &inputs)
+bool RhiWaterCausticsPass::PrepareRenderBindings(nvrhi::ICommandList *pCommandList,
+                                                 uint32_t frameIndex,
+                                                 const RenderInputs &inputs,
+                                                 nvrhi::BindingSetHandle &outLightSet,
+                                                 uint32_t &outActiveAtlas)
 {
-    if (!created || pCommandList == nullptr || frameIndex >= MAX_FRAMES_IN_FLIGHT)
-    {
-        return;
-    }
-
-    ClearPendingResources(pCommandList, MAX_FRAMES_IN_FLIGHT);
-
-    if (!inputs.settings.IsActive() || inputs.framebuffers == nullptr ||
-        inputs.width == 0u || inputs.height == 0u)
-    {
-        frameActive[frameIndex] = false;
-        return;
-    }
-
     if (!UploadPoolsIfNeeded(pCommandList, inputs.pWaveBuild, inputs.staticGeneration))
     {
-        frameActive[frameIndex] = false;
-        return;
+        return false;
     }
 
-    const nvrhi::BindingSetHandle lightSet =
-        directPass->GetLightSet(frameIndex, rhi::LightSetConsumer::WaterCaustics);
-    if (lightSet == nullptr)
+    outLightSet = directPass->GetLightSet(frameIndex, rhi::LightSetConsumer::WaterCaustics);
+    if (outLightSet == nullptr)
     {
         if (!warnedMissingLightSet)
         {
             warnedMissingLightSet = true;
             LogMessage(print, "Warning: RHI: RhiWaterCausticsPass skipped due to missing light set");
         }
-        frameActive[frameIndex] = false;
-        return;
+        return false;
     }
 
     if (!EnsureRenderTargets(inputs.width, inputs.height))
     {
-        frameActive[frameIndex] = false;
-        return;
+        return false;
     }
 
     ClearPendingResources(pCommandList, frameIndex);
@@ -1129,17 +1167,19 @@ void RhiWaterCausticsPass::Render(nvrhi::ICommandList *pCommandList,
         !PrepareSharedSets(target, inputs) ||
         !PrepareCausticsSets(target, frameIndex))
     {
-        frameActive[frameIndex] = false;
-        return;
+        return false;
     }
 
-    uint32_t activeAtlas = 0u;
-    if (!UpdateLiquidWaveBinding(pCommandList, inputs.pLiquidWavePass, activeAtlas))
-    {
-        frameActive[frameIndex] = false;
-        return;
-    }
+    return UpdateLiquidWaveBinding(pCommandList, inputs.pLiquidWavePass, outActiveAtlas);
+}
 
+void RhiWaterCausticsPass::DispatchCausticsPasses(nvrhi::ICommandList *pCommandList,
+                                                  uint32_t frameIndex,
+                                                  const RenderInputs &inputs,
+                                                  nvrhi::IBindingSet *lightSet,
+                                                  uint32_t activeAtlas)
+{
+    FrameTarget &target = targets[frameIndex];
     for (uint32_t i = 0u; i < FB_INPUT_COUNT; i++)
     {
         pCommandList->beginTrackingTextureState(
@@ -1177,7 +1217,35 @@ void RhiWaterCausticsPass::Render(nvrhi::ICommandList *pCommandList,
         pCommandList->setTextureState(
             target.fbTextures[i], nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess);
     }
+}
 
+void RhiWaterCausticsPass::Render(nvrhi::ICommandList *pCommandList,
+                                  uint32_t frameIndex,
+                                  const RenderInputs &inputs)
+{
+    if (!created || pCommandList == nullptr || frameIndex >= MAX_FRAMES_IN_FLIGHT)
+    {
+        return;
+    }
+
+    ClearPendingResources(pCommandList, MAX_FRAMES_IN_FLIGHT);
+
+    if (!inputs.settings.IsActive() || inputs.framebuffers == nullptr ||
+        inputs.width == 0u || inputs.height == 0u)
+    {
+        frameActive[frameIndex] = false;
+        return;
+    }
+
+    nvrhi::BindingSetHandle lightSet;
+    uint32_t activeAtlas = 0u;
+    if (!PrepareRenderBindings(pCommandList, frameIndex, inputs, lightSet, activeAtlas))
+    {
+        frameActive[frameIndex] = false;
+        return;
+    }
+
+    DispatchCausticsPasses(pCommandList, frameIndex, inputs, lightSet.Get(), activeAtlas);
     frameActive[frameIndex] = true;
 }
 

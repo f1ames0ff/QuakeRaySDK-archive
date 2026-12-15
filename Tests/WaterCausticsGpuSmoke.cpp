@@ -685,27 +685,36 @@ void AppendChamberBox(std::vector<QrVertex> &verts,
     }
 }
 
+struct LiquidSheetRect
+{
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+    float z = 0.0f;
+    uint32_t gridN = 8u;
+};
+
 void AppendLiquidSheet(std::vector<QrVertex> &verts,
                        std::vector<uint32_t> &indices,
-                       float x0, float y0, float x1, float y1, float z,
-                       uint32_t gridN)
+                       const LiquidSheetRect &rect)
 {
     const uint32_t base = uint32_t(verts.size());
-    for (uint32_t j = 0u; j <= gridN; j++)
+    for (uint32_t j = 0u; j <= rect.gridN; j++)
     {
-        const float fy = float(j) / float(gridN);
-        const float y = y0 + (y1 - y0) * fy;
-        for (uint32_t i = 0u; i <= gridN; i++)
+        const float fy = float(j) / float(rect.gridN);
+        const float y = rect.y0 + (rect.y1 - rect.y0) * fy;
+        for (uint32_t i = 0u; i <= rect.gridN; i++)
         {
-            const float fx = float(i) / float(gridN);
-            const float x = x0 + (x1 - x0) * fx;
-            verts.push_back(MakeVert(x, y, z, fx * 2.0f, fy * 2.0f));
+            const float fx = float(i) / float(rect.gridN);
+            const float x = rect.x0 + (rect.x1 - rect.x0) * fx;
+            verts.push_back(MakeVert(x, y, rect.z, fx * 2.0f, fy * 2.0f));
         }
     }
-    const uint32_t stride = gridN + 1u;
-    for (uint32_t j = 0u; j < gridN; j++)
+    const uint32_t stride = rect.gridN + 1u;
+    for (uint32_t j = 0u; j < rect.gridN; j++)
     {
-        for (uint32_t i = 0u; i < gridN; i++)
+        for (uint32_t i = 0u; i < rect.gridN; i++)
         {
             const uint32_t v00 = base + j * stride + i;
             const uint32_t v10 = v00 + 1u;
@@ -719,6 +728,64 @@ void AppendLiquidSheet(std::vector<QrVertex> &verts,
             indices.push_back(v01);
         }
     }
+}
+
+void AppendCornerChamberGeometry(std::vector<QrVertex> &opaqueVerts, std::vector<uint32_t> &opaqueIndices)
+{
+    // Chamber 6 (cx = 128): convex 42 deg faceted stone wall corner + wall torch sconce over water.
+    AppendChamberBox(opaqueVerts, opaqueIndices, 128.0f, true, 3.0f, 4.0f);
+    const float zB = -0.25f;
+    const float zT = 3.0f;
+    const float cFaceA[4][3] = {
+        { 128.2f, 3.6f, zB }, { 130.5f, 1.0f, zB }, { 130.5f, 1.0f, zT }, { 128.2f, 3.6f, zT },
+    };
+    const float cFaceB[4][3] = {
+        { 130.5f, 1.0f, zB }, { 133.4f, 0.65f, zB }, { 133.4f, 0.65f, zT }, { 130.5f, 1.0f, zT },
+    };
+    const float cSideE[4][3] = {
+        { 133.4f, 0.65f, zB }, { 133.4f, 4.2f, zB }, { 133.4f, 4.2f, zT }, { 133.4f, 0.65f, zT },
+    };
+    const float cBackN[4][3] = {
+        { 133.4f, 4.2f, zB }, { 128.2f, 3.6f, zB }, { 128.2f, 3.6f, zT }, { 133.4f, 4.2f, zT },
+    };
+    const float cTop[4][3] = {
+        { 128.2f, 3.6f, zT }, { 130.5f, 1.0f, zT }, { 133.4f, 0.65f, zT }, { 133.4f, 4.2f, zT },
+    };
+    const float cBot[4][3] = {
+        { 133.4f, 4.2f, zB }, { 133.4f, 0.65f, zB }, { 130.5f, 1.0f, zB }, { 128.2f, 3.6f, zB },
+    };
+    AppendQuad(opaqueVerts, opaqueIndices, cFaceA, 2.0f);
+    AppendQuad(opaqueVerts, opaqueIndices, cFaceB, 2.0f);
+    AppendQuad(opaqueVerts, opaqueIndices, cSideE, 2.0f);
+    AppendQuad(opaqueVerts, opaqueIndices, cBackN, 2.0f);
+    AppendQuad(opaqueVerts, opaqueIndices, cTop, 2.0f);
+    AppendQuad(opaqueVerts, opaqueIndices, cBot, 2.0f);
+    const float sconceMin[3] = { 126.6f, 1.9f, 0.88f };
+    const float sconceMax[3] = { 127.0f, 2.3f, 1.08f };
+    AppendSolidBox(opaqueVerts, opaqueIndices, sconceMin, sconceMax, 1.0f);
+}
+
+void AppendRadialChamberGeometry(std::vector<QrVertex> &opaqueVerts, std::vector<uint32_t> &opaqueIndices)
+{
+    // Chamber 7 (cx = 166): 20 m enclosed cavern with occluded ceiling lights above z = 3.2 m.
+    const float c7FloorMin[3] = { 155.5f, -5.0f, -2.0f };
+    const float c7FloorMax[3] = { 176.5f,  5.0f, -1.5f };
+    const float c7WestMin[3]  = { 155.5f, -5.0f, -2.0f };
+    const float c7WestMax[3]  = { 156.0f,  5.0f,  3.2f };
+    const float c7EastMin[3]  = { 176.0f, -5.0f, -2.0f };
+    const float c7EastMax[3]  = { 176.5f,  5.0f,  3.2f };
+    const float c7SouthMin[3] = { 156.0f, -5.0f, -2.0f };
+    const float c7SouthMax[3] = { 176.0f, -4.5f,  3.2f };
+    const float c7NorthMin[3] = { 156.0f,  4.5f, -2.0f };
+    const float c7NorthMax[3] = { 176.0f,  5.0f,  3.2f };
+    const float c7RoofMin[3]  = { 155.5f, -5.0f,  3.2f };
+    const float c7RoofMax[3]  = { 176.5f,  5.0f,  3.7f };
+    AppendSolidBox(opaqueVerts, opaqueIndices, c7FloorMin, c7FloorMax, 4.0f);
+    AppendSolidBox(opaqueVerts, opaqueIndices, c7WestMin, c7WestMax, 4.0f);
+    AppendSolidBox(opaqueVerts, opaqueIndices, c7EastMin, c7EastMax, 4.0f);
+    AppendSolidBox(opaqueVerts, opaqueIndices, c7SouthMin, c7SouthMax, 4.0f);
+    AppendSolidBox(opaqueVerts, opaqueIndices, c7NorthMin, c7NorthMax, 4.0f);
+    AppendSolidBox(opaqueVerts, opaqueIndices, c7RoofMin, c7RoofMax, 4.0f);
 }
 
 struct RenderConfig
@@ -833,6 +900,17 @@ public:
         return CreateMaterials();
     }
 
+    bool UploadLiquidSurface(uint32_t geomId,
+                             QrGeometryPassThroughType passType,
+                             const LiquidSheetRect &rect,
+                             QrMaterial mat)
+    {
+        std::vector<QrVertex> verts;
+        std::vector<uint32_t> indices;
+        AppendLiquidSheet(verts, indices, rect);
+        return UploadMesh(geomId, passType, verts, indices, mat);
+    }
+
     bool UploadWorldScene()
     {
         if (!Check(qrBeginStaticGeometries(m_instance), "begin static"))
@@ -850,58 +928,8 @@ public:
         const float bridgeMin[3] = { 94.0f, -4.5f, 1.15f };
         const float bridgeMax[3] = { 98.0f,  4.5f, 1.50f };
         AppendSolidBox(opaqueVerts, opaqueIndices, bridgeMin, bridgeMax, 4.0f);
-
-        // Chamber 6 (cx = 128): convex 42 deg faceted stone wall corner + wall torch sconce over water.
-        AppendChamberBox(opaqueVerts, opaqueIndices, 128.0f, true, 3.0f, 4.0f);
-        const float zB = -0.25f;
-        const float zT = 3.0f;
-        const float cFaceA[4][3] = {
-            { 128.2f, 3.6f, zB }, { 130.5f, 1.0f, zB }, { 130.5f, 1.0f, zT }, { 128.2f, 3.6f, zT },
-        };
-        const float cFaceB[4][3] = {
-            { 130.5f, 1.0f, zB }, { 133.4f, 0.65f, zB }, { 133.4f, 0.65f, zT }, { 130.5f, 1.0f, zT },
-        };
-        const float cSideE[4][3] = {
-            { 133.4f, 0.65f, zB }, { 133.4f, 4.2f, zB }, { 133.4f, 4.2f, zT }, { 133.4f, 0.65f, zT },
-        };
-        const float cBackN[4][3] = {
-            { 133.4f, 4.2f, zB }, { 128.2f, 3.6f, zB }, { 128.2f, 3.6f, zT }, { 133.4f, 4.2f, zT },
-        };
-        const float cTop[4][3] = {
-            { 128.2f, 3.6f, zT }, { 130.5f, 1.0f, zT }, { 133.4f, 0.65f, zT }, { 133.4f, 4.2f, zT },
-        };
-        const float cBot[4][3] = {
-            { 133.4f, 4.2f, zB }, { 133.4f, 0.65f, zB }, { 130.5f, 1.0f, zB }, { 128.2f, 3.6f, zB },
-        };
-        AppendQuad(opaqueVerts, opaqueIndices, cFaceA, 2.0f);
-        AppendQuad(opaqueVerts, opaqueIndices, cFaceB, 2.0f);
-        AppendQuad(opaqueVerts, opaqueIndices, cSideE, 2.0f);
-        AppendQuad(opaqueVerts, opaqueIndices, cBackN, 2.0f);
-        AppendQuad(opaqueVerts, opaqueIndices, cTop, 2.0f);
-        AppendQuad(opaqueVerts, opaqueIndices, cBot, 2.0f);
-        const float sconceMin[3] = { 126.6f, 1.9f, 0.88f };
-        const float sconceMax[3] = { 127.0f, 2.3f, 1.08f };
-        AppendSolidBox(opaqueVerts, opaqueIndices, sconceMin, sconceMax, 1.0f);
-
-        // Chamber 7 (cx = 166): 20 m enclosed cavern with occluded ceiling lights above z = 3.2 m.
-        const float c7FloorMin[3] = { 155.5f, -5.0f, -2.0f };
-        const float c7FloorMax[3] = { 176.5f,  5.0f, -1.5f };
-        const float c7WestMin[3]  = { 155.5f, -5.0f, -2.0f };
-        const float c7WestMax[3]  = { 156.0f,  5.0f,  3.2f };
-        const float c7EastMin[3]  = { 176.0f, -5.0f, -2.0f };
-        const float c7EastMax[3]  = { 176.5f,  5.0f,  3.2f };
-        const float c7SouthMin[3] = { 156.0f, -5.0f, -2.0f };
-        const float c7SouthMax[3] = { 176.0f, -4.5f,  3.2f };
-        const float c7NorthMin[3] = { 156.0f,  4.5f, -2.0f };
-        const float c7NorthMax[3] = { 176.0f,  5.0f,  3.2f };
-        const float c7RoofMin[3]  = { 155.5f, -5.0f,  3.2f };
-        const float c7RoofMax[3]  = { 176.5f,  5.0f,  3.7f };
-        AppendSolidBox(opaqueVerts, opaqueIndices, c7FloorMin, c7FloorMax, 4.0f);
-        AppendSolidBox(opaqueVerts, opaqueIndices, c7WestMin, c7WestMax, 4.0f);
-        AppendSolidBox(opaqueVerts, opaqueIndices, c7EastMin, c7EastMax, 4.0f);
-        AppendSolidBox(opaqueVerts, opaqueIndices, c7SouthMin, c7SouthMax, 4.0f);
-        AppendSolidBox(opaqueVerts, opaqueIndices, c7NorthMin, c7NorthMax, 4.0f);
-        AppendSolidBox(opaqueVerts, opaqueIndices, c7RoofMin, c7RoofMax, 4.0f);
+        AppendCornerChamberGeometry(opaqueVerts, opaqueIndices);
+        AppendRadialChamberGeometry(opaqueVerts, opaqueIndices);
 
         if (!UploadMesh(1u, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE, opaqueVerts, opaqueIndices, m_stoneMat))
         {
@@ -912,59 +940,34 @@ public:
         const float caveSplits[3][2] = { { -4.5f, -1.5f }, { -1.5f, 1.5f }, { 1.5f, 4.5f } };
         for (uint32_t s = 0u; s < 3u; s++)
         {
-            std::vector<QrVertex> splitV;
-            std::vector<uint32_t> splitI;
-            AppendLiquidSheet(splitV, splitI, caveSplits[s][0], -4.5f, caveSplits[s][1], 4.5f, 0.0f, 8u);
-            if (!UploadMesh(20u + s, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT,
-                            splitV, splitI, m_waterMat))
+            const LiquidSheetRect splitRect = { caveSplits[s][0], -4.5f, caveSplits[s][1], 4.5f, 0.0f, 8u };
+            if (!UploadLiquidSurface(20u + s, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT,
+                                     splitRect, m_waterMat))
             {
                 return false;
             }
         }
 
-        std::vector<QrVertex> sunWaterV;
-        std::vector<uint32_t> sunWaterI;
-        AppendLiquidSheet(sunWaterV, sunWaterI, 27.0f, -4.5f, 37.0f, 4.5f, 0.0f, 24u);
-        if (!UploadMesh(3u, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT,
-                        sunWaterV, sunWaterI, m_waterMat))
+        struct LiquidPoolSpec
         {
-            return false;
-        }
-
-        std::vector<QrVertex> acidV;
-        std::vector<uint32_t> acidI;
-        AppendLiquidSheet(acidV, acidI, 59.0f, -4.5f, 69.0f, 4.5f, 0.0f, 16u);
-        if (!UploadMesh(4u, QR_GEOMETRY_PASS_THROUGH_TYPE_ACID_REFLECT_REFRACT,
-                        acidV, acidI, m_acidMat))
+            uint32_t geomId;
+            QrGeometryPassThroughType passType;
+            LiquidSheetRect rect;
+            QrMaterial mat;
+        };
+        const LiquidPoolSpec poolSpecs[] = {
+            { 3u, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT, {  27.0f, -4.5f,  37.0f, 4.5f, 0.0f, 24u }, m_waterMat },
+            { 4u, QR_GEOMETRY_PASS_THROUGH_TYPE_ACID_REFLECT_REFRACT,  {  59.0f, -4.5f,  69.0f, 4.5f, 0.0f, 16u }, m_acidMat  },
+            { 5u, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT, {  91.0f, -4.5f, 101.0f, 4.5f, 0.0f, 20u }, m_waterMat },
+            { 6u, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT, { 123.5f, -4.5f, 132.5f, 4.5f, 0.0f, 16u }, m_waterMat },
+            { 7u, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT, { 156.2f, -4.4f, 175.8f, 4.4f, 0.0f, 32u }, m_waterMat },
+        };
+        for (const LiquidPoolSpec &spec : poolSpecs)
         {
-            return false;
-        }
-
-        std::vector<QrVertex> bridgeWaterV;
-        std::vector<uint32_t> bridgeWaterI;
-        AppendLiquidSheet(bridgeWaterV, bridgeWaterI, 91.0f, -4.5f, 101.0f, 4.5f, 0.0f, 20u);
-        if (!UploadMesh(5u, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT,
-                        bridgeWaterV, bridgeWaterI, m_waterMat))
-        {
-            return false;
-        }
-
-        std::vector<QrVertex> cornerWaterV;
-        std::vector<uint32_t> cornerWaterI;
-        AppendLiquidSheet(cornerWaterV, cornerWaterI, 123.5f, -4.5f, 132.5f, 4.5f, 0.0f, 16u);
-        if (!UploadMesh(6u, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT,
-                        cornerWaterV, cornerWaterI, m_waterMat))
-        {
-            return false;
-        }
-
-        std::vector<QrVertex> radialWaterV;
-        std::vector<uint32_t> radialWaterI;
-        AppendLiquidSheet(radialWaterV, radialWaterI, 156.2f, -4.4f, 175.8f, 4.4f, 0.0f, 32u);
-        if (!UploadMesh(7u, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT,
-                        radialWaterV, radialWaterI, m_waterMat))
-        {
-            return false;
+            if (!UploadLiquidSurface(spec.geomId, spec.passType, spec.rect, spec.mat))
+            {
+                return false;
+            }
         }
 
         if (!Check(qrSubmitStaticGeometries(m_instance), "submit static"))
@@ -1480,60 +1483,60 @@ bool VerifyCaveAndGrey(WaterCausticsSmokeApp &app)
     return true;
 }
 
-bool VerifySunlitAcidAndDry(WaterCausticsSmokeApp &app)
+struct ShotCaptureSpec
 {
-    FrameCapture sunOff, sunOn0, sunOn1, sunNoDisp, sunDisp, sunUnfOff, sunUnfOn,
-                 sunGreyOff, sunGreyOn0, sunGreyOn1, acidOff, acidOn, dryOff, dryOn;
+    const char *dumpName = nullptr;
+    RenderConfig cfg;
+    FrameCapture *out = nullptr;
+};
 
-    if (!app.RenderShot(SunUnderwaterConfig(1.0f, false), sunOff) ||
-        !app.RenderShot(SunUnderwaterConfig(1.0f, true, 1.0f), sunOn0) ||
-        !app.RenderShot(SunUnderwaterConfig(2.3f, true, 1.0f), sunOn1) ||
-        !app.RenderShot(SunUnderwaterConfig(1.0f, true, 0.0f), sunNoDisp) ||
-        !app.RenderShot(SunUnderwaterConfig(1.0f, true, 1.8f), sunDisp) ||
-        !app.RenderShot(SunUnderwaterConfig(1.0f, false, 1.0f, false), sunUnfOff) ||
-        !app.RenderShot(SunUnderwaterConfig(1.0f, true, 1.0f, false), sunUnfOn) ||
-        !app.RenderShot(SunUnderwaterConfig(1.0f, false, 1.0f, true, true), sunGreyOff) ||
-        !app.RenderShot(SunUnderwaterConfig(1.0f, true, 1.0f, true, true), sunGreyOn0) ||
-        !app.RenderShot(SunUnderwaterConfig(2.3f, true, 1.0f, true, true), sunGreyOn1) ||
-        !app.RenderShot(AcidConfig(1.0f, false), acidOff) ||
-        !app.RenderShot(AcidConfig(1.0f, true), acidOn) ||
-        !app.RenderShot(DryRoomConfig(1.0f, false), dryOff) ||
-        !app.RenderShot(DryRoomConfig(1.0f, true), dryOn))
+bool RenderShotBatch(WaterCausticsSmokeApp &app, const ShotCaptureSpec *specs, size_t count)
+{
+    for (size_t i = 0u; i < count; i++)
     {
-        return false;
+        if (!app.RenderShot(specs[i].cfg, *specs[i].out))
+        {
+            return false;
+        }
+        if (specs[i].dumpName != nullptr)
+        {
+            DumpPngIfRequested(specs[i].dumpName, *specs[i].out);
+        }
     }
+    return true;
+}
 
-    DumpPngIfRequested("sun_underwater_off", sunOff);
-    DumpPngIfRequested("sun_underwater_on_t0", sunOn0);
-    DumpPngIfRequested("sun_underwater_on_t1", sunOn1);
-    DumpPngIfRequested("sun_underwater_grey_t0", sunGreyOn0);
-    DumpPngIfRequested("sun_underwater_grey_t1", sunGreyOn1);
-    DumpPngIfRequested("acid_on", acidOn);
-    DumpPngIfRequested("dry_room_off", dryOff);
-    DumpPngIfRequested("dry_room_on", dryOn);
+struct SunlitCaptures
+{
+    FrameCapture off;
+    FrameCapture on0;
+    FrameCapture on1;
+    FrameCapture noDisp;
+    FrameCapture disp;
+    FrameCapture unfOff;
+    FrameCapture unfOn;
+    FrameCapture greyOff;
+    FrameCapture greyOn0;
+    FrameCapture greyOn1;
+};
 
-    const RoiMetrics sOff = MeasureRoi(sunOff, 0.20f, 0.30f, 0.80f, 0.85f);
-    const RoiMetrics sOn = MeasureRoi(sunOn0, 0.20f, 0.30f, 0.80f, 0.85f);
-    const DiffMetrics sAnim = MeasureDiff(sunOn0, sunOn1, 0.20f, 0.30f, 0.80f, 0.85f);
-    const float spread0 = MeasureChromaSpread(sunNoDisp, 0.20f, 0.30f, 0.80f, 0.85f);
-    const float spread1 = MeasureChromaSpread(sunDisp, 0.20f, 0.30f, 0.80f, 0.85f);
-    const DiffMetrics dispDiff = MeasureDiff(sunDisp, sunNoDisp, 0.20f, 0.30f, 0.80f, 0.85f);
-    const RoiMetrics uOff = MeasureRoi(sunUnfOff, 0.20f, 0.30f, 0.80f, 0.85f);
-    const RoiMetrics uOn = MeasureRoi(sunUnfOn, 0.20f, 0.30f, 0.80f, 0.85f);
-    const RoiMetrics sgOff = MeasureRoi(sunGreyOff, 0.20f, 0.30f, 0.80f, 0.85f);
-    const RoiMetrics sgOn = MeasureRoi(sunGreyOn0, 0.20f, 0.30f, 0.80f, 0.85f);
-    const DiffMetrics sgAnim = MeasureDiff(sunGreyOn0, sunGreyOn1, 0.20f, 0.30f, 0.80f, 0.85f);
-    const DiffMetrics acidDelta = MeasureDiff(acidOn, acidOff, 0.20f, 0.30f, 0.80f, 0.85f);
-    const RoiMetrics dOffM = MeasureRoi(dryOff, 0.05f, 0.05f, 0.95f, 0.95f);
-    const RoiMetrics dOnM = MeasureRoi(dryOn, 0.05f, 0.05f, 0.95f, 0.95f);
-    const DiffMetrics dryDelta = MeasureDiff(dryOn, dryOff, 0.05f, 0.05f, 0.95f, 0.95f);
+bool CheckSunlitCaptures(const SunlitCaptures &c)
+{
+    const RoiMetrics sOff = MeasureRoi(c.off, 0.20f, 0.30f, 0.80f, 0.85f);
+    const RoiMetrics sOn = MeasureRoi(c.on0, 0.20f, 0.30f, 0.80f, 0.85f);
+    const DiffMetrics sAnim = MeasureDiff(c.on0, c.on1, 0.20f, 0.30f, 0.80f, 0.85f);
+    const float spread0 = MeasureChromaSpread(c.noDisp, 0.20f, 0.30f, 0.80f, 0.85f);
+    const float spread1 = MeasureChromaSpread(c.disp, 0.20f, 0.30f, 0.80f, 0.85f);
+    const DiffMetrics dispDiff = MeasureDiff(c.disp, c.noDisp, 0.20f, 0.30f, 0.80f, 0.85f);
+    const RoiMetrics uOff = MeasureRoi(c.unfOff, 0.20f, 0.30f, 0.80f, 0.85f);
+    const RoiMetrics uOn = MeasureRoi(c.unfOn, 0.20f, 0.30f, 0.80f, 0.85f);
+    const RoiMetrics sgOff = MeasureRoi(c.greyOff, 0.20f, 0.30f, 0.80f, 0.85f);
+    const RoiMetrics sgOn = MeasureRoi(c.greyOn0, 0.20f, 0.30f, 0.80f, 0.85f);
+    const DiffMetrics sgAnim = MeasureDiff(c.greyOn0, c.greyOn1, 0.20f, 0.30f, 0.80f, 0.85f);
 
     std::printf("Sun underwater: offLum=%.4f onLum=%.4f grad=%.4f anim=%.4f dispDiff=%.4f spread=(%.4f->%.4f) unf=(%.4f->%.4f)\n",
                 sOff.meanLum, sOn.meanLum, sOn.gradLum, sAnim.meanAbs, dispDiff.meanAbs,
                 spread0, spread1, uOff.meanLum, uOn.meanLum);
-    std::printf("Acid delta: dR=%.4f dG=%.4f dB=%.4f | Dry leak: mean=%.5f max=%.5f dLum=%.5f dGrad=%.5f\n",
-                acidDelta.dR, acidDelta.dG, acidDelta.dB, dryDelta.meanAbs, dryDelta.maxAbs,
-                dOnM.meanLum - dOffM.meanLum, dOnM.gradLum - dOffM.gradLum);
 
     if (sOn.meanLum <= sOff.meanLum + 0.008f || sOn.gradLum <= sOff.gradLum + 0.004f ||
         sAnim.meanAbs <= 0.004f || dispDiff.meanAbs <= 0.002f ||
@@ -1543,13 +1546,55 @@ bool VerifySunlitAcidAndDry(WaterCausticsSmokeApp &app)
         std::fprintf(stderr, "FAIL: sunlit underwater caustics assertion failed\n");
         return false;
     }
+    return true;
+}
+
+bool VerifySunlitUnderwater(WaterCausticsSmokeApp &app)
+{
+    SunlitCaptures cap;
+    const ShotCaptureSpec specs[] = {
+        { "sun_underwater_off", SunUnderwaterConfig(1.0f, false), &cap.off },
+        { "sun_underwater_on_t0", SunUnderwaterConfig(1.0f, true, 1.0f), &cap.on0 },
+        { "sun_underwater_on_t1", SunUnderwaterConfig(2.3f, true, 1.0f), &cap.on1 },
+        { nullptr, SunUnderwaterConfig(1.0f, true, 0.0f), &cap.noDisp },
+        { nullptr, SunUnderwaterConfig(1.0f, true, 1.8f), &cap.disp },
+        { nullptr, SunUnderwaterConfig(1.0f, false, 1.0f, false), &cap.unfOff },
+        { nullptr, SunUnderwaterConfig(1.0f, true, 1.0f, false), &cap.unfOn },
+        { nullptr, SunUnderwaterConfig(1.0f, false, 1.0f, true, true), &cap.greyOff },
+        { "sun_underwater_grey_t0", SunUnderwaterConfig(1.0f, true, 1.0f, true, true), &cap.greyOn0 },
+        { "sun_underwater_grey_t1", SunUnderwaterConfig(2.3f, true, 1.0f, true, true), &cap.greyOn1 },
+    };
+    return RenderShotBatch(app, specs, sizeof(specs) / sizeof(specs[0])) && CheckSunlitCaptures(cap);
+}
+
+bool VerifyAcidAndDry(WaterCausticsSmokeApp &app)
+{
+    FrameCapture acidOff, acidOn, dryOff, dryOn;
+    const ShotCaptureSpec specs[] = {
+        { nullptr, AcidConfig(1.0f, false), &acidOff },
+        { "acid_on", AcidConfig(1.0f, true), &acidOn },
+        { "dry_room_off", DryRoomConfig(1.0f, false), &dryOff },
+        { "dry_room_on", DryRoomConfig(1.0f, true), &dryOn },
+    };
+    if (!RenderShotBatch(app, specs, sizeof(specs) / sizeof(specs[0])))
+    {
+        return false;
+    }
+
+    const DiffMetrics acidDelta = MeasureDiff(acidOn, acidOff, 0.20f, 0.30f, 0.80f, 0.85f);
+    const RoiMetrics dOffM = MeasureRoi(dryOff, 0.05f, 0.05f, 0.95f, 0.95f);
+    const RoiMetrics dOnM = MeasureRoi(dryOn, 0.05f, 0.05f, 0.95f, 0.95f);
+    const DiffMetrics dryDelta = MeasureDiff(dryOn, dryOff, 0.05f, 0.05f, 0.95f, 0.95f);
+
+    std::printf("Acid delta: dR=%.4f dG=%.4f dB=%.4f | Dry leak: mean=%.5f max=%.5f dLum=%.5f dGrad=%.5f\n",
+                acidDelta.dR, acidDelta.dG, acidDelta.dB, dryDelta.meanAbs, dryDelta.maxAbs,
+                dOnM.meanLum - dOffM.meanLum, dOnM.gradLum - dOffM.gradLum);
 
     if (acidDelta.dG <= 0.005f || acidDelta.dG <= acidDelta.dR || acidDelta.dG <= acidDelta.dB)
     {
         std::fprintf(stderr, "FAIL: acid green-tint caustics assertion failed\n");
         return false;
     }
-
     if (dryDelta.meanAbs > 0.0025f ||
         std::fabs(dOnM.meanLum - dOffM.meanLum) > 0.0025f ||
         (dOnM.gradLum - dOffM.gradLum) > 0.0015f)
@@ -1557,8 +1602,12 @@ bool VerifySunlitAcidAndDry(WaterCausticsSmokeApp &app)
         std::fprintf(stderr, "FAIL: dry walled room leaked caustics\n");
         return false;
     }
-
     return true;
+}
+
+bool VerifySunlitAcidAndDry(WaterCausticsSmokeApp &app)
+{
+    return VerifySunlitUnderwater(app) && VerifyAcidAndDry(app);
 }
 
 bool VerifyWaveModulation(const std::string &shaderDir, TestWindow &win, uint32_t &outValidationErrors)
@@ -1595,7 +1644,7 @@ bool VerifyWaveModulation(const std::string &shaderDir, TestWindow &win, uint32_
     return true;
 }
 
-bool VerifyWaterlineBridgeAndWaveSync(WaterCausticsSmokeApp &app)
+bool VerifyNearWaterlineRamp(WaterCausticsSmokeApp &app)
 {
     // 1. Near-waterline focus ramp on vertical stone wall (grey mode isolates pure caustic lighting).
     RenderConfig wallOff = CaveConfig(1.0f, false, true);
@@ -1607,11 +1656,14 @@ bool VerifyWaterlineBridgeAndWaveSync(WaterCausticsSmokeApp &app)
     wallOn.causticsReflected = 1.5f;
 
     FrameCapture wOffCap, wOnCap;
-    if (!app.RenderShot(wallOff, wOffCap) || !app.RenderShot(wallOn, wOnCap))
+    const ShotCaptureSpec specs[] = {
+        { nullptr, wallOff, &wOffCap },
+        { "wall_waterline_grey_on", wallOn, &wOnCap },
+    };
+    if (!RenderShotBatch(app, specs, 2u))
     {
         return false;
     }
-    DumpPngIfRequested("wall_waterline_grey_on", wOnCap);
 
     // Upper half of wall is focal zone (z ~ 0.8..1.8 m); lower band near y=0.63..0.69 is right above z=0 waterline.
     const RoiMetrics focalOff = MeasureRoi(wOffCap, 0.25f, 0.14f, 0.75f, 0.44f);
@@ -1626,7 +1678,11 @@ bool VerifyWaterlineBridgeAndWaveSync(WaterCausticsSmokeApp &app)
         std::fprintf(stderr, "FAIL: near-waterline caustics sharper/more squashed than focal zone\n");
         return false;
     }
+    return true;
+}
 
+bool VerifyWaveNormalLockstep(WaterCausticsSmokeApp &app)
+{
     // 2. Real wave-normal lockstep: zeroing waterWaveStrength collapses underwater caustic pattern contrast.
     RenderConfig flatWave = SunUnderwaterConfig(1.0f, true, 0.0f, true, true);
     flatWave.waterWaveStrength = 0.0f;
@@ -1645,7 +1701,11 @@ bool VerifyWaterlineBridgeAndWaveSync(WaterCausticsSmokeApp &app)
         std::fprintf(stderr, "FAIL: caustics did not respond to WaterNormal_n wave strength\n");
         return false;
     }
+    return true;
+}
 
+bool VerifyBridgeUndersideFresnel(WaterCausticsSmokeApp &app)
+{
     // 3. Shadowed bridge underside over sunlit pool: subdued dielectric Fresnel + 0 reflected RGB dispersion.
     RenderConfig brOff;
     brOff.eye[0] = 95.8f; brOff.eye[1] = -2.2f; brOff.eye[2] = 0.42f;
@@ -1660,14 +1720,15 @@ bool VerifyWaterlineBridgeAndWaveSync(WaterCausticsSmokeApp &app)
     brDisp18.causticsDispersion = 1.8f;
 
     FrameCapture bOffCap, bD0Cap, bD18Cap;
-    if (!app.RenderShot(brOff, bOffCap) ||
-        !app.RenderShot(brDisp0, bD0Cap) ||
-        !app.RenderShot(brDisp18, bD18Cap))
+    const ShotCaptureSpec specs[] = {
+        { "bridge_underside_off", brOff, &bOffCap },
+        { nullptr, brDisp0, &bD0Cap },
+        { "bridge_underside_on", brDisp18, &bD18Cap },
+    };
+    if (!RenderShotBatch(app, specs, 3u))
     {
         return false;
     }
-    DumpPngIfRequested("bridge_underside_off", bOffCap);
-    DumpPngIfRequested("bridge_underside_on", bD18Cap);
 
     const RoiMetrics bOffM = MeasureRoi(bOffCap, 0.25f, 0.15f, 0.75f, 0.55f);
     const RoiMetrics bOnM  = MeasureRoi(bD18Cap, 0.25f, 0.15f, 0.75f, 0.55f);
@@ -1685,7 +1746,11 @@ bool VerifyWaterlineBridgeAndWaveSync(WaterCausticsSmokeApp &app)
         std::fprintf(stderr, "FAIL: above-water reflected caustics exhibited unphysical RGB dispersion\n");
         return false;
     }
+    return true;
+}
 
+bool VerifyConvexCornerWrap(WaterCausticsSmokeApp &app)
+{
     // 4. Convex 42 deg corner wrap + sconce penumbra continuity (Chamber 6, isolated grey mode).
     RenderConfig cOff = CaveConfig(1.0f, false, true);
     cOff.eye[0] = 127.2f; cOff.eye[1] = -2.8f; cOff.eye[2] = 1.25f;
@@ -1697,11 +1762,14 @@ bool VerifyWaterlineBridgeAndWaveSync(WaterCausticsSmokeApp &app)
     cOn.causticsReflected = 1.5f;
 
     FrameCapture cOffCap, cOnCap;
-    if (!app.RenderShot(cOff, cOffCap) || !app.RenderShot(cOn, cOnCap))
+    const ShotCaptureSpec specs[] = {
+        { nullptr, cOff, &cOffCap },
+        { "corner_wrap_grey_on", cOn, &cOnCap },
+    };
+    if (!RenderShotBatch(app, specs, 2u))
     {
         return false;
     }
-    DumpPngIfRequested("corner_wrap_grey_on", cOnCap);
 
     const RoiMetrics leftOff  = MeasureRoi(cOffCap, 0.18f, 0.25f, 0.44f, 0.65f);
     const RoiMetrics leftOn   = MeasureRoi(cOnCap,  0.18f, 0.25f, 0.44f, 0.65f);
@@ -1718,6 +1786,94 @@ bool VerifyWaterlineBridgeAndWaveSync(WaterCausticsSmokeApp &app)
     return true;
 }
 
+bool VerifyWaterlineBridgeAndWaveSync(WaterCausticsSmokeApp &app)
+{
+    return VerifyNearWaterlineRamp(app) &&
+           VerifyWaveNormalLockstep(app) &&
+           VerifyBridgeUndersideFresnel(app) &&
+           VerifyConvexCornerWrap(app);
+}
+
+constexpr int kRadialBands = 8;
+
+struct RadialBandProfile
+{
+    float bands[kRadialBands] = {};
+    float mean = 0.0f;
+};
+
+bool CaptureRadialPowerProfile(WaterCausticsSmokeApp &app,
+                               const RenderConfig &base,
+                               float torchScale,
+                               const char *dumpName,
+                               RadialBandProfile &out)
+{
+    RenderConfig offCfg = base;
+    offCfg.radialTorchScale = torchScale;
+    RenderConfig onCfg = offCfg;
+    onCfg.causticsEnabled = true;
+
+    FrameCapture offCap, onCap;
+    if (!app.RenderShot(offCfg, offCap) || !app.RenderShot(onCfg, onCap))
+    {
+        return false;
+    }
+    DumpPngIfRequested(dumpName, onCap);
+
+    const float span = (0.92f - 0.08f) / float(kRadialBands);
+    out.mean = 0.0f;
+    for (int b = 0; b < kRadialBands; b++)
+    {
+        const float bx0 = 0.08f + float(b) * span;
+        const float bx1 = bx0 + span;
+        out.bands[b] = MeasureRoi(onCap, bx0, 0.22f, bx1, 0.60f).meanLum -
+                       MeasureRoi(offCap, bx0, 0.22f, bx1, 0.60f).meanLum;
+        out.mean += out.bands[b] / float(kRadialBands);
+    }
+    return true;
+}
+
+bool HasRadialCutoffCliff(const RadialBandProfile &profile, const char *label)
+{
+    for (int b = 0; b + 1 < kRadialBands; b++)
+    {
+        if (profile.bands[b] > 0.008f && profile.bands[b + 1] <= profile.bands[b] * 0.18f)
+        {
+            std::fprintf(stderr, "FAIL: sharp radial cutoff cliff detected at %s power band %d -> %d\n",
+                         label, b, b + 1);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CheckRadialPowerProfiles(const RadialBandProfile &low,
+                              const RadialBandProfile &mid,
+                              const RadialBandProfile &high)
+{
+    if (mid.bands[0] <= 0.005f || mid.bands[3] <= 0.0010f)
+    {
+        std::fprintf(stderr, "FAIL: occluded ceiling lights stole candidate slots or clipped radial wall caustics\n");
+        return false;
+    }
+    if (!(low.mean + 0.001f < mid.mean && mid.mean + 0.002f < high.mean) ||
+        !(low.bands[3] < mid.bands[3] && mid.bands[3] < high.bands[3]))
+    {
+        std::fprintf(stderr, "FAIL: caustics did not respond smoothly/monotonically to light power scaling\n");
+        return false;
+    }
+    if (mid.bands[7] >= mid.bands[0] * 0.35f || high.bands[7] >= high.bands[0] * 0.45f)
+    {
+        std::fprintf(stderr, "FAIL: radial caustic intensity did not attenuate sufficiently across long wall\n");
+        return false;
+    }
+    if (HasRadialCutoffCliff(mid, "mid") || HasRadialCutoffCliff(high, "high"))
+    {
+        return false;
+    }
+    return true;
+}
+
 bool VerifyRadialPowerFalloffAndOcclusion(WaterCausticsSmokeApp &app)
 {
     RenderConfig base = CaveConfig(1.0f, false, true);
@@ -1727,95 +1883,25 @@ bool VerifyRadialPowerFalloffAndOcclusion(WaterCausticsSmokeApp &app)
     base.causticsReflected = 1.45f;
     base.warmupFrames = 3u;
 
-    RenderConfig offLow = base;
-    offLow.radialTorchScale = 0.30f;
-    RenderConfig onLow = offLow;
-    onLow.causticsEnabled = true;
-
-    RenderConfig offMid = base;
-    offMid.radialTorchScale = 1.20f;
-    RenderConfig onMid = offMid;
-    onMid.causticsEnabled = true;
-
-    RenderConfig offHigh = base;
-    offHigh.radialTorchScale = 3.80f;
-    RenderConfig onHigh = offHigh;
-    onHigh.causticsEnabled = true;
-
-    FrameCapture offLowCap, onLowCap, offMidCap, onMidCap, offHighCap, onHighCap;
-    if (!app.RenderShot(offLow, offLowCap) || !app.RenderShot(onLow, onLowCap) ||
-        !app.RenderShot(offMid, offMidCap) || !app.RenderShot(onMid, onMidCap) ||
-        !app.RenderShot(offHigh, offHighCap) || !app.RenderShot(onHigh, onHighCap))
+    RadialBandProfile low, mid, high;
+    if (!CaptureRadialPowerProfile(app, base, 0.30f, "radial_power_low_grey", low) ||
+        !CaptureRadialPowerProfile(app, base, 1.20f, "radial_power_mid_grey", mid) ||
+        !CaptureRadialPowerProfile(app, base, 3.80f, "radial_power_high_grey", high))
     {
         return false;
-    }
-
-    DumpPngIfRequested("radial_power_low_grey", onLowCap);
-    DumpPngIfRequested("radial_power_mid_grey", onMidCap);
-    DumpPngIfRequested("radial_power_high_grey", onHighCap);
-
-    constexpr int kBands = 8;
-    float dLow[kBands] = {};
-    float dMid[kBands] = {};
-    float dHigh[kBands] = {};
-    float meanLow = 0.0f;
-    float meanMid = 0.0f;
-    float meanHigh = 0.0f;
-    const float span = (0.92f - 0.08f) / float(kBands);
-
-    for (int b = 0; b < kBands; b++)
-    {
-        const float bx0 = 0.08f + float(b) * span;
-        const float bx1 = bx0 + span;
-        dLow[b]  = MeasureRoi(onLowCap,  bx0, 0.22f, bx1, 0.60f).meanLum -
-                   MeasureRoi(offLowCap, bx0, 0.22f, bx1, 0.60f).meanLum;
-        dMid[b]  = MeasureRoi(onMidCap,  bx0, 0.22f, bx1, 0.60f).meanLum -
-                   MeasureRoi(offMidCap, bx0, 0.22f, bx1, 0.60f).meanLum;
-        dHigh[b] = MeasureRoi(onHighCap, bx0, 0.22f, bx1, 0.60f).meanLum -
-                   MeasureRoi(offHighCap, bx0, 0.22f, bx1, 0.60f).meanLum;
-        meanLow += dLow[b] / float(kBands);
-        meanMid += dMid[b] / float(kBands);
-        meanHigh += dHigh[b] / float(kBands);
     }
 
     std::printf(
         "Radial power falloff (grey): mean=(%.4f, %.4f, %.4f) | "
         "mid=[%.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f] | "
         "high=[%.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f]\n",
-        meanLow, meanMid, meanHigh,
-        dMid[0], dMid[1], dMid[2], dMid[3], dMid[4], dMid[5], dMid[6], dMid[7],
-        dHigh[0], dHigh[1], dHigh[2], dHigh[3], dHigh[4], dHigh[5], dHigh[6], dHigh[7]);
+        low.mean, mid.mean, high.mean,
+        mid.bands[0], mid.bands[1], mid.bands[2], mid.bands[3],
+        mid.bands[4], mid.bands[5], mid.bands[6], mid.bands[7],
+        high.bands[0], high.bands[1], high.bands[2], high.bands[3],
+        high.bands[4], high.bands[5], high.bands[6], high.bands[7]);
 
-    if (dMid[0] <= 0.005f || dMid[3] <= 0.0010f)
-    {
-        std::fprintf(stderr, "FAIL: occluded ceiling lights stole candidate slots or clipped radial wall caustics\n");
-        return false;
-    }
-    if (!(meanLow + 0.001f < meanMid && meanMid + 0.002f < meanHigh) ||
-        !(dLow[3] < dMid[3] && dMid[3] < dHigh[3]))
-    {
-        std::fprintf(stderr, "FAIL: caustics did not respond smoothly/monotonically to light power scaling\n");
-        return false;
-    }
-    if (dMid[7] >= dMid[0] * 0.35f || dHigh[7] >= dHigh[0] * 0.45f)
-    {
-        std::fprintf(stderr, "FAIL: radial caustic intensity did not attenuate sufficiently across long wall\n");
-        return false;
-    }
-    for (int b = 0; b + 1 < kBands; b++)
-    {
-        if (dMid[b] > 0.008f && dMid[b + 1] <= dMid[b] * 0.18f)
-        {
-            std::fprintf(stderr, "FAIL: sharp radial cutoff cliff detected at mid power band %d -> %d\n", b, b + 1);
-            return false;
-        }
-        if (dHigh[b] > 0.008f && dHigh[b + 1] <= dHigh[b] * 0.18f)
-        {
-            std::fprintf(stderr, "FAIL: sharp radial cutoff cliff detected at high power band %d -> %d\n", b, b + 1);
-            return false;
-        }
-    }
-    return true;
+    return CheckRadialPowerProfiles(low, mid, high);
 }
 
 } // namespace
