@@ -74,6 +74,8 @@ struct Q2RestirShadeParams
 {
     float3 position;
     float3 normal;
+    float3 normalGeom;
+    bool   allowBackFace;
     float3 toViewerDir;
     float3 reflectDir;
     float  baseAlpha;
@@ -109,12 +111,7 @@ void q2ApplyDirectLightSolidAngleCap(const uint lightIndex, inout LightSample li
                                       lightSources[lightIndex].data_1.w,
                                       lightSources[lightIndex].data_2.w)) * 0.5;
         }
-        const float dwCap = 0.5 * lerp(1.0, M_PI, saturate(lightArea * 2.0));
-        if (light.dw > dwCap)
-        {
-            const float excess = light.dw - dwCap;
-            light.dw = dwCap + excess / (1.0 + excess / dwCap);
-        }
+        light.dw = q2CapAreaLightSolidAngle(lightArea, light.dw);
     }
 }
 
@@ -295,9 +292,9 @@ float q2RestirTargetPrecomp(const ShLightEncoded encoded, const Q2RestirShadePar
         return 0.0;
     }
 
-    const float mass = min(q2LightSelectionMassPrecomp(
-        encoded, params.position, params.normal, params.toViewerDir,
-        params.reflectDir, params.baseAlpha,
+    const float mass = min(q2LightSelectionMassGeomPrecomp(
+        encoded, params.position, params.normal, params.normalGeom, params.allowBackFace,
+        params.toViewerDir, params.reflectDir, params.baseAlpha,
         params.phongExp, params.phongScale, params.phongWeight), 2.0 * M_PI);
     if (!(mass > 0.0))
     {
@@ -309,12 +306,15 @@ float q2RestirTargetPrecomp(const ShLightEncoded encoded, const Q2RestirShadePar
 
 // The selection-lobe parameters of a surface, from the same formulas for the current pixel, a
 // reprojected previous-frame surface and a current-frame spatial neighbour.
-Q2RestirShadeParams q2MakeRestirShadeParams(const Surface surf, const float metallic,
-                                            const float3 toViewerDir, const uint cluster)
+Q2RestirShadeParams q2MakeRestirShadeParamsFull(const Surface surf, const float metallic,
+                                                const float3 toViewerDir, const uint cluster,
+                                                const bool allowBackFace)
 {
     Q2RestirShadeParams params;
     params.position = surf.position;
     params.normal = surf.normal;
+    params.normalGeom = surf.normalGeom;
+    params.allowBackFace = allowBackFace;
     params.toViewerDir = toViewerDir;
     params.reflectDir = reflect(-toViewerDir, surf.normal);
     params.cluster = cluster;
@@ -331,6 +331,12 @@ Q2RestirShadeParams q2MakeRestirShadeParams(const Surface surf, const float meta
     params.phongScale = min(100.0, 1.0 / (M_PI * max(alpha * alpha, 1e-4)));
     params.phongWeight = clamp(fresnelLum / max(fresnelLum + diffLum, 1e-4), 0.05, 0.92);
     return params;
+}
+
+Q2RestirShadeParams q2MakeRestirShadeParams(const Surface surf, const float metallic,
+                                            const float3 toViewerDir, const uint cluster)
+{
+    return q2MakeRestirShadeParamsFull(surf, metallic, toViewerDir, cluster, false);
 }
 
 bool q2RestirSunAvailable()
@@ -468,14 +474,16 @@ void q2RestirMergeSource(inout ShRestirReservoir reservoir, ShRestirReservoir so
         return;
     }
 
+    const uint resLightId = q2RestirLightId(reservoir.lightIndex);
+    const uint srcLightId = q2RestirLightId(source.lightIndex);
     const bool sameLight = q2RestirIsUsable(source) && q2RestirIsUsable(reservoir) &&
-                           (reservoir.lightIndex == source.lightIndex);
+                           (resLightId == srcLightId);
     float targetAtCur = 0.0;
     if (q2RestirIsUsable(source))
     {
         targetAtCur = sameLight
             ? reservoir.selectedTarget
-            : q2RestirTargetForIndex(source.lightIndex, curParams);
+            : q2RestirTargetForIndex(srcLightId, curParams);
         if (clampPartitionDrop && reservoir.sampleCount > 0u && targetAtCur > 0.0)
         {
             const float safeMeanW = (q2RestirIsFinite(unoccludedMeanW) && unoccludedMeanW > 0.0)
@@ -494,7 +502,7 @@ void q2RestirMergeSource(inout ShRestirReservoir reservoir, ShRestirReservoir so
     const float canonicalTargetAtSource = q2RestirIsUsable(reservoir)
         ? ((!clampPartitionDrop && sameLight)
                ? source.selectedTarget
-               : q2RestirTargetForIndex(reservoir.lightIndex, srcParams))
+               : q2RestirTargetForIndex(resLightId, srcParams))
         : 0.0;
 
     q2RestirMerge(reservoir, source, targetAtCur, canonicalTargetAtSource, u);
@@ -600,12 +608,15 @@ bool q2RestirFetchTemporalHistory(const int2 pix, const int2 regularPix, const S
 
     if (q2RestirIsUsable(history))
     {
-        history.lightIndex = q2RestirRemapPrevLight(history.lightIndex);
-        if (history.lightIndex == uint(LIGHT_INDEX_NONE))
+        const uint prevLightId = q2RestirLightId(history.lightIndex);
+        const uint prevSeed16 = q2RestirSampleSeed16(history.lightIndex);
+        const uint remappedId = q2RestirRemapPrevLight(prevLightId);
+        if (remappedId == uint(LIGHT_INDEX_NONE))
         {
             return false;
         }
-        outSunHint = q2RestirIsSun(history.lightIndex)
+        history.lightIndex = q2RestirPackLightSample(remappedId, prevSeed16);
+        outSunHint = q2RestirIsSun(remappedId)
             ? Q2_RESTIR_SUN_HINT_VISIBLE
             : Q2_RESTIR_SUN_HINT_OTHER;
     }
@@ -640,16 +651,17 @@ bool q2RestirFetchTemporalHistory(const int2 pix, const int2 regularPix, const S
     const float3 prevViewDir = isSplitSurface
         ? surf.toViewerDir
         : safeNormalize(globalUniform.cameraPositionPrev.xyz - previousSurface.position);
-    outPrevParams = q2MakeRestirShadeParams(previousSurface, prevMetallic, prevViewDir, curParams.cluster);
+    outPrevParams = q2MakeRestirShadeParamsFull(
+        previousSurface, prevMetallic, prevViewDir, curParams.cluster, curParams.allowBackFace);
     outHistory = history;
     return true;
 }
 
 // Pass 1: the canonical reservoir of this pixel from the frame's own candidates, plus the
 // unoccluded mean partition weight for temporal partition-drop clamping.
-ShRestirReservoir q2RestirSampleCanonical(const uint seed, const uint cluster, const int gridCell,
-                                          const Q2RestirShadeParams params, const uint sunHint,
-                                          out float outUnoccludedMeanW)
+ShRestirReservoir q2RestirSampleCanonical(const uint seed, const uint canonSeed16, const uint cluster,
+                                          const int gridCell, const Q2RestirShadeParams params,
+                                          const uint sunHint, out float outUnoccludedMeanW)
 {
     ShRestirReservoir reservoir = q2RestirMakeEmpty();
     outUnoccludedMeanW = 0.0;
@@ -659,7 +671,49 @@ ShRestirReservoir q2RestirSampleCanonical(const uint seed, const uint cluster, c
         ? min(min(max(globalUniform.restirParams.y, 1u), count), Q2_RESTIR_MAX_CANDIDATES)
         : 0u;
 
-    const Q2GridRestirCellInfo gridInfo = q2PrepareGridLightRestir(gridCell);
+    Q2GridRestirCellInfo gridInfo = q2PrepareGridLightRestir(gridCell);
+    uint  cachedLight = uint(LIGHT_INDEX_NONE);
+    float cachedTarget = 0.0;
+    if (gridCell >= 0 && gridInfo.totalCdf > 0u && gridInfo.fastCount > 1u)
+    {
+        [unroll]
+        for (uint domSlot = 0u; domSlot < 2u; domSlot++)
+        {
+            if (domSlot + 1u >= gridInfo.fastCount)
+            {
+                break;
+            }
+            const uint packedEntry = q2LightGridIds[gridInfo.base + domSlot];
+            const uint curCdf = (packedEntry >> 16u) & 0x3FFFu;
+            const uint prevCdf = gridInfo.cdfSkip;
+            if (curCdf <= prevCdf || (curCdf - prevCdf) * 4u <= gridInfo.totalCdf)
+            {
+                break;
+            }
+            if (((packedEntry >> Q2_LIGHT_GRID_ID_TYPE_SHIFT) & Q2_LIGHT_GRID_ID_TYPE_MASK) !=
+                uint(Q2_LIGHT_GRID_ID_TYPE_LIGHT))
+            {
+                break;
+            }
+            const uint domLi = packedEntry & Q2_LIGHT_GRID_ID_INDEX_MASK;
+            if (!q2RestirIsRegularLight(domLi))
+            {
+                break;
+            }
+            const float domTarget = q2RestirTargetPrecomp(lightSources[domLi], params);
+            if (!(domTarget > 0.0))
+            {
+                gridInfo.cdfSkip = curCdf;
+                gridInfo.minSlot = domSlot + 1u;
+            }
+            else
+            {
+                cachedLight = domLi;
+                cachedTarget = domTarget;
+                break;
+            }
+        }
+    }
 
     for (uint j = 0u; j < candidates; j++)
     {
@@ -681,13 +735,24 @@ ShRestirReservoir q2RestirSampleCanonical(const uint seed, const uint cluster, c
             lightPdf = 1.0 / float(count);
         }
 
-        const float target = (q2RestirIsUsable(reservoir) && lightIndex == reservoir.lightIndex)
-            ? reservoir.selectedTarget
-            : q2RestirTargetPrecomp(lightSources[lightIndex], params);
+        float target;
+        if (q2RestirIsUsable(reservoir) && lightIndex == q2RestirLightId(reservoir.lightIndex))
+        {
+            target = reservoir.selectedTarget;
+        }
+        else if (lightIndex == cachedLight)
+        {
+            target = cachedTarget;
+        }
+        else
+        {
+            target = q2RestirTargetPrecomp(lightSources[lightIndex], params);
+        }
         const float weight = (lightPdf > 0.0 && target > 0.0)
             ? min(target / lightPdf, target * 1024.0)
             : 0.0;
-        q2RestirAddSample(reservoir, lightIndex, weight, target, rnd16(seed, salt + 3u));
+        q2RestirAddSample(reservoir, q2RestirPackLightSample(lightIndex, canonSeed16),
+                          weight, target, rnd16(seed, salt + 3u));
     }
 
     const float localMeanW = (candidates > 0u) ? (reservoir.weightSum / float(candidates)) : 0.0;
@@ -717,8 +782,10 @@ ShRestirReservoir q2RestirSampleCanonical(const uint seed, const uint cluster, c
                 sunProb = clamp(sunProb, 0.10, 0.85);
             }
         }
-        q2RestirMixSunCandidate(reservoir, uint(LIGHT_ARRAY_DIRECTIONAL_LIGHT_OFFSET),
-                                sunTarget, sunProb, rnd16(seed, Q2_RNG_RESTIR_SUN));
+        q2RestirMixSunCandidate(
+            reservoir,
+            q2RestirPackLightSample(uint(LIGHT_ARRAY_DIRECTIONAL_LIGHT_OFFSET), canonSeed16),
+            sunTarget, sunProb, rnd16(seed, Q2_RNG_RESTIR_SUN));
     }
 
     return reservoir;
@@ -807,15 +874,15 @@ void q2RestirSpatialReuse(inout ShRestirReservoir reservoir, const uint seed, co
             ? surf.toViewerDir
             : safeNormalize(globalUniform.cameraPosition.xyz - tapSurface.position);
         const Q2RestirShadeParams tapParams =
-            q2MakeRestirShadeParams(tapSurface, tapMetallic, tapViewDir, tapSurface.cluster);
+            q2MakeRestirShadeParamsFull(tapSurface, tapMetallic, tapViewDir, tapSurface.cluster, curParams.allowBackFace);
 
         q2RestirMergeSource(reservoir, source, curParams, tapParams, 4u, false, 0.0,
                             rnd16(seed, Q2_RNG_RESTIR_SPATIAL_BASE + tap));
     }
 }
 
-uint q2ReplayGradientRestir(const int2 pix, const int gridCell, const Q2RestirShadeParams params,
-                            out ShRestirReservoir outReservoir)
+uint q2ReplayGradientRestir(const int2 pix, const uint canonSeed16, const int gridCell,
+                            const Q2RestirShadeParams params, out ShRestirReservoir outReservoir)
 {
     outReservoir = q2RestirMakeEmpty();
 
@@ -857,7 +924,7 @@ uint q2ReplayGradientRestir(const int2 pix, const int gridCell, const Q2RestirSh
                 if (curTargetOcc > 0.0)
                 {
                     const float replayW = min(packedReplayW, maxWeight);
-                    outReservoir.lightIndex = remappedOcc;
+                    outReservoir.lightIndex = q2RestirPackLightSample(remappedOcc, canonSeed16);
                     outReservoir.sampleCount = min(history.sampleCount, 16u);
                     outReservoir.selectedTarget = curTargetOcc;
                     outReservoir.weightSum = curTargetOcc * float(outReservoir.sampleCount) * replayW;
@@ -880,7 +947,8 @@ uint q2ReplayGradientRestir(const int2 pix, const int gridCell, const Q2RestirSh
         return Q2_RESTIR_REPLAY_FALLBACK;
     }
 
-    const uint remapped = q2RestirRemapPrevLight(history.lightIndex);
+    const uint prevSeed16 = q2RestirSampleSeed16(history.lightIndex);
+    const uint remapped = q2RestirRemapPrevLight(q2RestirLightId(history.lightIndex));
     if (remapped == uint(LIGHT_INDEX_NONE))
     {
         return Q2_RESTIR_REPLAY_FALLBACK;
@@ -889,7 +957,7 @@ uint q2ReplayGradientRestir(const int2 pix, const int gridCell, const Q2RestirSh
     const float replayWeight = min(q2RestirWeight(history), maxWeight);
     const float curTarget = q2RestirTargetForIndex(remapped, params);
 
-    history.lightIndex = remapped;
+    history.lightIndex = q2RestirPackLightSample(remapped, prevSeed16);
     q2RestirClampSamples(history, 16u);
     if (curTarget > 0.0)
     {

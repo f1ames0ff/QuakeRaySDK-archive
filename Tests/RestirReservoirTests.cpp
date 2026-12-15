@@ -531,6 +531,112 @@ void TestUnoccludedMeanPartitionDropClamp()
           qray::RestirWeight(flashHistory));
 }
 
+float EvalMaskedAreaRisCpu(uint16_t seed16, float activeFraction, float activeRadiance)
+{
+    uint32_t state = uint32_t(seed16) * 747796405u + 2891336453u;
+    auto nextFloat = [&state]() -> float {
+        state = state * 1664525u + 1013904223u;
+        return float(state >> 8) * (1.0f / 16777216.0f);
+    };
+
+    float wSum = 0.0f;
+    float chosenW = 0.0f;
+    for (int k = 0; k < 4; k++)
+    {
+        const float w = (nextFloat() < activeFraction) ? activeRadiance : 0.0f;
+        wSum += w;
+        if (w > 0.0f && nextFloat() * wSum < w)
+        {
+            chosenW = w;
+        }
+    }
+    return (wSum > 0.0f && chosenW > 0.0f) ? (chosenW * (wSum * 0.25f) / chosenW) : 0.0f;
+}
+
+void TestPackedSampleSeedAndMaskedAreaUnbiased()
+{
+    static_assert(sizeof(qray::RestirReservoir) == 16u, "RestirReservoir must stay 16 bytes");
+
+    const uint32_t packed = qray::RestirPackLightSample(317u, 0xBEEFu);
+    CHECK(qray::RestirLightId(packed) == 317u && qray::RestirSampleSeed16(packed) == 0xBEEFu,
+          "RestirPackLightSample must round-trip light ID and 16-bit sample seed");
+
+    const qray::RestirReservoir seeded = MakeReservoir(packed, 1u, 2.5f, 1.0f);
+    CHECK(qray::RestirIsUsable(seeded), "packed sampleSeed16 must keep usable reservoir valid");
+
+    qray::RestirReservoir remapped = seeded;
+    uint32_t remapTable[400] = {};
+    remapTable[317u] = 12u;
+    CHECK(qray::RestirRemapHistory(remapped, remapTable, 400u) &&
+              qray::RestirLightId(remapped.lightIndex) == 12u &&
+              qray::RestirSampleSeed16(remapped.lightIndex) == 0xBEEFu,
+          "RestirRemapHistory must preserve packed sampleSeed16 across light ID remap");
+
+    qray::RestirReservoir clamped = MakeReservoir(qray::RestirPackLightSample(1u, 0xCAFEu), 16u,
+                                                  16.0f * 0.24f * 168.0f, 0.24f);
+    const qray::RestirReservoir emptyCanon = MakeReservoir(qray::kRestirLightIndexNone, 1u, 0.0f, 0.0f);
+    qray::RestirClampHistoryPartitionDropWithMean(clamped, emptyCanon, 0.24f, 0.24f);
+    CHECK(qray::RestirSampleSeed16(clamped.lightIndex) == 0xCAFEu &&
+              qray::RestirWeight(clamped) <= 6.01f,
+          "partition drop clamp must clamp weight while keeping sampleSeed16 intact");
+
+    // Monte Carlo unbiasedness for masked area light (alpha=0.20, rad=5.0 -> true mean=1.0)
+    // across 3 merged pixel reservoirs carrying their surviving seed16 vs re-rolling at dest.
+    constexpr float kAlpha = 0.20f;
+    constexpr float kRad = 5.0f;
+    constexpr int   kTrials = 20000;
+    uint32_t rng = 0x13572468u;
+    auto nextFloat = [&rng]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return float(rng >> 8) * (1.0f / 16777216.0f);
+    };
+    auto nextSeed16 = [&rng]() -> uint16_t {
+        rng = rng * 747796405u + 2891336453u;
+        return static_cast<uint16_t>((rng >> 16) | 1u);
+    };
+
+    double seededSum = 0.0;
+    double unseededSum = 0.0;
+    for (int t = 0; t < kTrials; t++)
+    {
+        qray::RestirReservoir dst;
+        const uint16_t dstSeed = nextSeed16();
+        for (int n = 0; n < 3; n++)
+        {
+            const uint16_t s16 = (n == 0) ? dstSeed : nextSeed16();
+            qray::RestirReservoir src;
+            src.sampleCount = 1u;
+            if (EvalMaskedAreaRisCpu(s16, kAlpha, kRad) > 0.0f)
+            {
+                src.lightIndex = qray::RestirPackLightSample(1u, s16);
+                src.weightSum = 1.0f;
+                src.selectedTarget = 1.0f;
+            }
+            if (n == 0)
+            {
+                dst = src;
+            }
+            else
+            {
+                qray::RestirMerge(dst, src, 1.0f, 1.0f, nextFloat());
+            }
+        }
+        if (qray::RestirIsUsable(dst))
+        {
+            const float w = qray::RestirWeight(dst);
+            seededSum += double(w) * double(EvalMaskedAreaRisCpu(
+                                         uint16_t(qray::RestirSampleSeed16(dst.lightIndex)), kAlpha, kRad));
+            unseededSum += double(w) * double(EvalMaskedAreaRisCpu(dstSeed, kAlpha, kRad));
+        }
+    }
+
+    const double seededMean = seededSum / double(kTrials);
+    const double unseededMean = unseededSum / double(kTrials);
+    CHECK(std::fabs(seededMean - 1.0) < 0.025 && unseededMean < 0.76,
+          "packed sampleSeed16 masked area RIS must stay unbiased (seeded=%.4f vs unseeded=%.4f)",
+          seededMean, unseededMean);
+}
+
 } // namespace
 
 int main()
@@ -555,6 +661,7 @@ int main()
     TestPreReuseCanonicalOcclusionUnbiasedPairwiseMis();
     TestSunCandidateDefensiveMixUnbiased();
     TestUnoccludedMeanPartitionDropClamp();
+    TestPackedSampleSeedAndMaskedAreaUnbiased();
 
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

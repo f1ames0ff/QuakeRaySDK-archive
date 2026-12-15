@@ -34,6 +34,23 @@ namespace qray
 
 inline constexpr uint32_t kRestirLightIndexNone = 32767u; // LIGHT_INDEX_NONE
 inline constexpr uint32_t kRestirMaxSamples = 128u;
+inline constexpr uint32_t kRestirLightIdMask = 0xFFFFu;
+inline constexpr uint32_t kRestirSampleSeedShift = 16u;
+
+inline uint32_t RestirLightId(uint32_t packedLightIndex)
+{
+    return packedLightIndex & kRestirLightIdMask;
+}
+
+inline uint32_t RestirSampleSeed16(uint32_t packedLightIndex)
+{
+    return (packedLightIndex >> kRestirSampleSeedShift) & 0xFFFFu;
+}
+
+inline uint32_t RestirPackLightSample(uint32_t lightId, uint32_t seed16)
+{
+    return (lightId & kRestirLightIdMask) | ((seed16 & 0xFFFFu) << kRestirSampleSeedShift);
+}
 
 struct RestirReservoir
 {
@@ -57,7 +74,7 @@ inline bool RestirIsNonNegativeFinite(float value)
 
 inline bool RestirIsUsable(const RestirReservoir &reservoir)
 {
-    return reservoir.lightIndex < kRestirLightIndexNone &&
+    return RestirLightId(reservoir.lightIndex) < kRestirLightIndexNone &&
            reservoir.sampleCount > 0u &&
            reservoir.sampleCount <= kRestirMaxSamples &&
            RestirIsFinite(reservoir.weightSum) &&
@@ -132,20 +149,22 @@ inline bool RestirRemapHistory(RestirReservoir &reservoir,
         return true;
     }
 
-    if (!RestirIsUsable(reservoir) || prevToCur == nullptr || reservoir.lightIndex >= prevCapacity)
+    const uint32_t lightId = RestirLightId(reservoir.lightIndex);
+    const uint32_t seed16 = RestirSampleSeed16(reservoir.lightIndex);
+    if (!RestirIsUsable(reservoir) || prevToCur == nullptr || lightId >= prevCapacity)
     {
         reservoir = RestirReservoir{};
         return false;
     }
 
-    const uint32_t mapped = prevToCur[reservoir.lightIndex];
+    const uint32_t mapped = prevToCur[lightId];
     if (mapped >= kRestirLightIndexNone)
     {
         reservoir = RestirReservoir{};
         return false;
     }
 
-    reservoir.lightIndex = mapped;
+    reservoir.lightIndex = RestirPackLightSample(mapped, seed16);
     return true;
 }
 
@@ -282,7 +301,8 @@ inline void RestirClampHistoryPartitionDropWithMean(RestirReservoir &history,
     }
 
     const float safeMeanW = (RestirIsFinite(unoccludedMeanW) && unoccludedMeanW > 0.0f) ? unoccludedMeanW : 0.0f;
-    const bool sameLight = RestirIsUsable(canonical) && (canonical.lightIndex == history.lightIndex);
+    const bool sameLight = RestirIsUsable(canonical) &&
+                           (RestirLightId(canonical.lightIndex) == RestirLightId(history.lightIndex));
     const float maxMeanW = std::fmax(safeMeanW, targetAtCur) * (sameLight ? 2.5f : 6.0f);
     history.weightSum = std::fmin(history.weightSum, maxMeanW * float(history.sampleCount));
 }

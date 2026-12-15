@@ -27,6 +27,44 @@
 #define RESTIR_HLSLI_
 
 #define Q2_RESTIR_MAX_SAMPLES 128u
+#define Q2_RESTIR_LIGHT_ID_MASK 0xFFFFu
+#define Q2_RESTIR_SAMPLE_SEED_SHIFT 16u
+
+uint q2RestirLightId(const uint packedLightIndex)
+{
+    return packedLightIndex & Q2_RESTIR_LIGHT_ID_MASK;
+}
+
+uint q2RestirSampleSeed16(const uint packedLightIndex)
+{
+    return (packedLightIndex >> Q2_RESTIR_SAMPLE_SEED_SHIFT) & 0xFFFFu;
+}
+
+uint q2RestirPackLightSample(const uint lightId, const uint seed16)
+{
+    return (lightId & Q2_RESTIR_LIGHT_ID_MASK) | ((seed16 & 0xFFFFu) << Q2_RESTIR_SAMPLE_SEED_SHIFT);
+}
+
+uint q2RestirDeriveSeed16(uint v)
+{
+    v ^= v >> 16u;
+    v *= 0x7feb352du;
+    v ^= v >> 15u;
+    v *= 0x846ca68bu;
+    v ^= v >> 16u;
+    return v & 0xFFFFu;
+}
+
+uint q2RestirExpandSeed16(const uint seed16)
+{
+    uint v = (seed16 & 0xFFFFu) | 0x9e370000u;
+    v ^= v >> 16u;
+    v *= 0x7feb352du;
+    v ^= v >> 15u;
+    v *= 0x846ca68bu;
+    v ^= v >> 16u;
+    return v;
+}
 
 struct ShRestirReservoir
 {
@@ -53,7 +91,7 @@ bool q2RestirIsNonNegativeFinite(const float value)
 
 bool q2RestirIsUsable(const ShRestirReservoir reservoir)
 {
-    return reservoir.lightIndex < uint(LIGHT_INDEX_NONE) &&
+    return q2RestirLightId(reservoir.lightIndex) < uint(LIGHT_INDEX_NONE) &&
            reservoir.sampleCount > 0u &&
            reservoir.sampleCount <= Q2_RESTIR_MAX_SAMPLES &&
            q2RestirIsFinite(reservoir.weightSum) &&

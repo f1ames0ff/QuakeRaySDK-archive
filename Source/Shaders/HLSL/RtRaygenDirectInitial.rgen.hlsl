@@ -55,16 +55,19 @@ void main()
     }
 
     const uint seed = framebufQ2RngSeed_Sampled.Load(int3(pix, 0)).r;
+    const uint canonSeed16 = q2RestirDeriveSeed16(seed);
     const bool isGradient = q2DirectApplyGradientSurface(pix, surf);
     const int gridCell = q2GetLightGridCell(surf.position);
-    const Q2RestirShadeParams params = q2MakeRestirShadeParams(surf, metallic, surf.toViewerDir, surf.cluster);
+    const float sssMask = getSubsurfaceMask(framebufQ2Subsurface_Sampled.Load(int3(pix, 0)));
+    const Q2RestirShadeParams params = q2MakeRestirShadeParamsFull(
+        surf, metallic, surf.toViewerDir, surf.cluster, sssMask > 0.0);
 
     uint flags = 0u;
 
     if (isGradient)
     {
         ShRestirReservoir replayed;
-        const uint replayStatus = q2ReplayGradientRestir(pix, gridCell, params, replayed);
+        const uint replayStatus = q2ReplayGradientRestir(pix, canonSeed16, gridCell, params, replayed);
         if (replayStatus != Q2_RESTIR_REPLAY_FALLBACK)
         {
             // A replayed gradient sample is shaded as it was: no spatial reuse on top. A dynamic
@@ -95,7 +98,7 @@ void main()
 
     float unoccludedMeanW = 0.0;
     ShRestirReservoir reservoir = q2RestirSampleCanonical(
-        seed, surf.cluster, gridCell, params, sunHint, unoccludedMeanW);
+        seed, canonSeed16, surf.cluster, gridCell, params, sunHint, unoccludedMeanW);
 
     // Visibility before reuse: an occluded canonical sample keeps its confidence (sampleCount) but
     // gives up its weight, so neither the temporal merge below nor the neighbours' spatial merge
@@ -104,10 +107,11 @@ void main()
     uint canonicalLight = uint(LIGHT_INDEX_NONE);
     if (q2RestirIsUsable(reservoir))
     {
-        canonicalLight = reservoir.lightIndex;
+        canonicalLight = q2RestirLightId(reservoir.lightIndex);
         const bool isSun = q2RestirIsSun(canonicalLight);
         float memberPdf;
-        const LightSample light = q2DirectLightSample(canonicalLight, surf, seed, memberPdf);
+        const LightSample light = q2DirectLightSample(
+            canonicalLight, canonSeed16, surf, seed, memberPdf);
 
         if (getLuminance(light.color) > 0.0 && q2DirectLightFacing(surf, light, isSun))
         {
@@ -124,8 +128,7 @@ void main()
                 flags |= Q2_RESTIR_FLAG_CANON_VISIBLE;
             }
         }
-        else if (!(getLuminance(light.color) > 0.0) || isSun ||
-                 getSubsurfaceMask(framebufQ2Subsurface_Sampled.Load(int3(pix, 0))) <= 0.0)
+        else if (!(getLuminance(light.color) > 0.0) || isSun || sssMask <= 0.0)
         {
             reservoir.lightIndex = uint(LIGHT_INDEX_NONE);
             reservoir.weightSum = 0.0;
