@@ -412,7 +412,7 @@ owns all output images. Optional pointer blocks select rendering features:
 | `QrDrawFrameTexturesParams` | Normal strength, material sampling (`samplerMipmapMode`: trilinear linear / bilinear nearest; `samplerAnisotropy`: `0` = default 16x clamped to device limit, `1` = off, `2/4/8/16`), emission and light-style behavior. |
 | `QrDrawFrameLevelFogParams` | Global level fog color and density. |
 | `QrDrawFrameDebugParams` | Diagnostic visualization flags. |
-| `QrDrawFramePostEffectsParams` | Wipe, radial/motion blur, tint, bloom, HDR distortion, color grading, sharpen, DOF, vignette, film grain, local exposure and gameplay effects. |
+| `QrDrawFramePostEffectsParams` | Wipe, radial/motion blur, tint, bloom, HDR distortion, color grading, sharpen, DOF, vignette, film grain, local exposure, screen drops/liquids, underwater atmosphere (`pUnderwater`), and gameplay effects. |
 
 Pass `nullptr` for optional blocks to use renderer defaults. The SDK does not
 retain these pointers after `qrDrawFrame`.
@@ -436,6 +436,7 @@ retain these pointers after `qrDrawFrame`.
 | `QrPostEffectsDistortionParams` | HDR refraction post-pass (`pDistortion`): scales heat haze, shockwave, vortex, chromatic dispersion, max pixel offset and quality; emits a per-pixel reactive mask for upscalers. |
 | `QrPostEffectsColorGradingParams` | Scene color grading (`pColorGrading`): temperature, tint, log-pivot contrast, saturation, vibrance and lift/gamma/gain. |
 | `QrPostEffectsMotionBlurParams` | Per-object and optional camera-motion velocity blur (`pMotionBlur`) with sample count, max pixel radius and first-person weapon toggle. |
+| `QrPostEffectsUnderwaterParams` | Underwater atmosphere post-pass (`pUnderwater`): murk intensity/density, depth blur strength, and suspended particle intensity/density (paired with liquid-transmitting god rays). |
 
 `QrDistortionPrimitive` positions, radii and heights are in world-space meters;
 a `{0, 0, 0}` `axis` falls back to `worldUpVector`. Up to `QR_MAX_DISTORTION_PRIMITIVES`
