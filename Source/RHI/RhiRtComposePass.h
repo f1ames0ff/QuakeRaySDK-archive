@@ -37,7 +37,6 @@ class RhiBloomPass;
 class RhiIdTech8GiPass;
 class RhiWaterCausticsPass;
 class RhiDistortionPass;
-class RhiLensFlarePass;
 class Tonemapping;
 struct DistortionPrimitive;
 
@@ -250,7 +249,6 @@ public:
     void SetFinalGatherActive(bool active) { finalGatherActive = active; }
     void SetVarianceAntilagActive(bool active) { varianceAntilagActive = active; }
     void SetDistortionPass(RhiDistortionPass *pDistortion);
-    void SetLensFlarePass(RhiLensFlarePass *pLensFlare);
 
     // The pre-direct step of a denoised frame: the host calls it between
     // RhiRtPrimaryPass::Render and RhiRtDirectPass::Render, only when
@@ -268,6 +266,20 @@ public:
                                  uint32_t upscaledWidth,
                                  uint32_t upscaledHeight,
                                  nvrhi::IBuffer *pUniformBuffer);
+
+    struct PrepareTargetsInputs
+    {
+        nvrhi::ICommandList *pCommandList = nullptr;
+        uint32_t frameIndex = 0;
+        const Framebuffers *pFramebuffers = nullptr;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        uint32_t upscaledWidth = 0;
+        uint32_t upscaledHeight = 0;
+        nvrhi::IBuffer *pUniformBuffer = nullptr;
+    };
+
+    bool PrepareTargetsForFrame(const PrepareTargetsInputs &inputs);
 
     // One call per frame, on the frame context's open command list of 'frameIndex', after the
     // frame's ray-tracing passes (RhiRtDirectPass::Render and RhiRtIndirectPass::Render) of the
@@ -330,7 +342,6 @@ public:
         nvrhi::IBuffer *pUniformBuffer = nullptr;
         QrDrawFramePostEffectsParams postEffectParams = {};
         float currentTime = 0.0f;
-        float cameraAngle = 0.0f;
         const DistortionPrimitive *pDistortionPrimitives = nullptr;
         uint32_t distortionPrimitiveCount = 0;
         const float *pInvView = nullptr;
@@ -457,7 +468,6 @@ private:
         nvrhi::BindingSetHandle taauSet;
 
         nvrhi::ITexture *prepareFinalBloomTexture = nullptr;
-        nvrhi::ITexture *prepareFinalLensFlareTexture = nullptr;
         nvrhi::ITexture *taauReactiveTexture = nullptr;
 
         // Set 1: the engine's global uniform never changes, but it is an argument here, so the
@@ -513,9 +523,7 @@ private:
         float lastIntensity = 0.0f;
     };
 
-    bool PreparePrepareFinalSet(Target &target,
-                                nvrhi::ITexture *pBloomTexture,
-                                nvrhi::ITexture *pLensFlareTexture);
+    bool PreparePrepareFinalSet(Target &target, nvrhi::ITexture *pBloomTexture);
     bool PrepareTaauSet(Target &target, nvrhi::ITexture *pReactiveTexture);
     void EnsureDummyTexturesCleared(nvrhi::ICommandList *pCommandList);
     void EnsureReactiveDummyCleared(nvrhi::ICommandList *pCommandList);
@@ -523,9 +531,6 @@ private:
     nvrhi::ITexture *DispatchBloomPass(const RenderInputs &inputs,
                                        nvrhi::ITexture *pHdrSource,
                                        float &outBloomStrength);
-    nvrhi::ITexture *DispatchLensFlarePass(const RenderInputs &inputs,
-                                           Target &target,
-                                           nvrhi::ITexture *pHdrSource);
     void RunOpticalAndPrepareFinal(const RenderInputs &inputs,
                                    Target &target,
                                    uint32_t groupsX,
@@ -625,7 +630,6 @@ private:
     bool finalGatherActive = false;
     bool varianceAntilagActive = false;
     RhiDistortionPass *distortionPass = nullptr;
-    RhiLensFlarePass *lensFlarePass = nullptr;
 
     // The thirteen engine blobs. Only `CmQ2Atrous` declares a specialization constant
     // (`SpecId 0`); its four iterations are the derived `atrousIterationShaders` below.

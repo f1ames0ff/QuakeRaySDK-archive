@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,7 @@
 #include <nvrhi/nvrhi.h>
 
 #include "../Common.h"
+#include <qray/qray.h>
 
 namespace qray
 {
@@ -117,6 +119,11 @@ public:
                 PrintFunction pfnPrint);
 
     bool IsCreated() const { return created; }
+    bool IsReadyForParallel(uint32_t requestedQuality) const
+    {
+        return created && layerTexture != nullptr && shadowTexture != nullptr &&
+               quality == std::min(requestedQuality, uint32_t(QR_SKY_CLOUDS_MAX_QUALITY));
+    }
 
     bool Render(nvrhi::ICommandList *pCommandList,
                 uint32_t frameIndex,
@@ -125,6 +132,8 @@ public:
                 uint32_t quality = 2);
 
     static std::array<float, 4> MakeShadowPlacement(const LayerParams &params);
+    static std::array<float, 4> MakeShadowPlacement(const LayerParams &params,
+                                                    const ShadowParams &shadowParams);
     std::array<float, 4> ResolveShadowPlacement(const LayerParams &params,
                                                 const ShadowParams &shadowParams,
                                                 uint32_t requestedQuality = 2) const;

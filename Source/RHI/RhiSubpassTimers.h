@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <nvrhi/nvrhi.h>
 
@@ -43,7 +44,6 @@ enum IdTech8SubpassTimer : uint32_t
     IDTECH8_TIMER_COMPOSE_ATROUS,
     IDTECH8_TIMER_COMPOSE_OVERLAY,
     IDTECH8_TIMER_COMPOSE_OPTICAL,
-    IDTECH8_TIMER_COMPOSE_FLARE,
     IDTECH8_TIMER_POST_FINISH,
     IDTECH8_TIMER_POST_COPY,
     IDTECH8_TIMER_COUNT
@@ -54,7 +54,7 @@ static_assert(IDTECH8_TIMER_COUNT <= 32u, "SubpassTimerSink recordedMask is uint
 struct SubpassTimerSink
 {
     const nvrhi::TimerQueryHandle *queries = nullptr;
-    uint32_t *recordedMask = nullptr;
+    std::atomic<uint32_t> *recordedMask = nullptr;
     bool enabled = false;
 
     void Begin(nvrhi::ICommandList *cmd, IdTech8SubpassTimer pass) const
@@ -72,7 +72,7 @@ struct SubpassTimerSink
             pass < IDTECH8_TIMER_COUNT && queries[pass] != nullptr)
         {
             cmd->endTimerQuery(queries[pass].Get());
-            *recordedMask |= 1u << pass;
+            recordedMask->fetch_or(1u << pass, std::memory_order_relaxed);
         }
     }
 };

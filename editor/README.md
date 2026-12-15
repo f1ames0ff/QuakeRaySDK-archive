@@ -286,7 +286,7 @@ Inside **AI Texture Generator**, you can switch providers between **Local (GGUF)
 a user-provided API key configured in **System -> AI Providers -> Google Gemini**
 and stored locally in `~/.config/quakeray/ai_local.json`, an optional shared material
 prompt, quick presets, and a **Style** selector supporting `Retro Game`, `Pixel Art`,
-`Cartoon / Comic`, and `Realism` on **Upscale** and **PBR Fusion**, while
+`Cartoon / Comic`, and `Realism` on **Upscale or Generate** and **PBR Fusion**, while
 **De-lighting** runs strictly with local `StableDelight`). Controls follow an aligned
 two-column form grid with left-aligned labels, 50%/50% side-by-side preview panes,
 and commit-on-release sliders. All dialog generation and post-process parameters
@@ -296,10 +296,15 @@ or model download without closing the dialog (use the title-bar `X` to close). T
 tabs follow the natural order for upgrading a legacy surface (with a separate single-mode
 `Emissive` extraction dialog for `texture_emissive`):
 
-1. **Upscale (`4x-PBRify_RPLKSRd_V3`):** Enlarges small or DXT-compressed diffuse
-   textures `2x` or `4x` while cleaning block artifacts. You can inspect a
+1. **Upscale or Generate (`4x-PBRify_RPLKSRd_V3`):** Enlarges small or DXT-compressed
+   diffuse textures `2x` or `4x` while cleaning block artifacts. You can inspect a
    split before/after view or detail diff, blend strength against the original,
-   and pass the result straight into the next tabs (*Use Upscaled diffuse*).
+   and pass the result straight into the next tabs (*Use Upscaled diffuse*). An
+   enabled-by-default **Reference** checkbox is kept checked and read-only under
+   **Local (GGUF)**, and can be unchecked under **Cloud (Gemini API)** (or future
+   generative providers) to generate a brand-new diffuse texture from scratch at the
+   selected `Size` (`1K (1024)` / `2K (2048)` preserving aspect ratio, with optional
+   `Seam Grid` / `Style Refs`).
 2. **De-lighting (`StableDelight`):** Runs locally via `StableDelight (GGUF)` to
    remove baked directional highlights and shadows from `texture_base` while keeping
    albedo detail intact, so relit materials do not double-shade under ray-traced
@@ -401,6 +406,12 @@ and the session lifecycle (`qray.materials.yaml`, `qray.lights.yaml` with explic
 `lights: []` empty persistence, `sky:`/`fog:` blocks, and scope switching, plus
 `qray.models.yaml` with per-level `models:` placed decorative models) are
 implemented.
+
+## Volumetric shafts, DTAL spotlights & Light Editor fixes (`0.85.0`)
+
+- **Isolated local light shafts:** enabling **Light Shafts** without explicit **Level Fog** no longer fills dark rooms with global ambient haze; light-shaft scatter is restricted to the active shafts themselves (`mediumSigma = 0`).
+- **Soft rounded & compound DTAL spotlights:** spotlight edge softness tapers all polygon edges using smooth rounded SDF/planar falloff rather than only the far cone boundary, and contiguous multi-polygon compound `DTAL` surfaces merge automatically into one area-weighted directional spotlight in **Spotlight** mode.
+- **Clean `DTAL` gating & Group Edit parity:** clearing **Cast Area Light** disables the active `DTAL` group and all nested options (**Light Projector**, **Light Shafts**, **Light Styles**, **Heat Haze**); **System** material thresholds consistently use `detail_*` prefixes (`detail_proxy_min_area`, `model_detail_proxy_min_area`, `detail_model_max_polys`, `detail_model_light_budget`), and **Group Edit** / multi-selection synchronize `Heat Haze` and `Light Shafts` across entity light selections.
 
 ## Physics dismemberment authoring & 3D gizmo (`0.74.0`)
 

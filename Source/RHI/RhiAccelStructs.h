@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -347,6 +348,25 @@ public:
     // the uniform's CPU copy alone.
     uint32_t GetInstanceGeometryInfo(int32_t *pInstanceGeomInfoOffset,
                                       int32_t *pInstanceGeomInfoCount) const;
+    struct TopLevelDynamicInputs
+    {
+        uint32_t frameIndex = 0;
+        uint32_t rayCullMaskWorld = 0;
+        bool allowGeometryWithSkyFlag = false;
+        bool disableRayTracedGeometry = false;
+        bool disableDynCollector = false;
+        const ParticleProxy *pParticleProxies = nullptr;
+        uint32_t particleProxyCount = 0;
+        const VolumetricSmokePuff *pSmokePuffs = nullptr;
+        uint32_t smokePuffCount = 0;
+    };
+
+    bool PrepareDynamicTopLevelStage(nvrhi::ICommandList *pCommandList, const TopLevelDynamicInputs &inputs);
+    bool BuildTopLevelFromPreparedDynamic(nvrhi::ICommandList *pCommandList,
+                                          const TopLevelDynamicInputs &inputs,
+                                          nvrhi::IBuffer *pUniformBuffer);
+    bool IsStaticBuiltAndGenerationCurrent() const;
+
     bool HasGlassInstances() const { return hasGlassInstances; }
 
     struct DirtyDynamicAabb
@@ -362,6 +382,12 @@ public:
     // it at its set 5; the caller does not own the handle and every non-null one stays valid until
     // the next BuildTopLevel of the same slot.
     nvrhi::IBuffer *GetParticleProxyBuffer(uint32_t frameIndex) const;
+
+    bool AppendAndRebuildGpuParticleAccelStruct(nvrhi::ICommandList *pCommandList,
+                                                uint32_t frameIndex,
+                                                nvrhi::IBuffer *pAabbBuffer,
+                                                uint32_t aabbCount);
+    bool IsGpuParticleProxyActive(uint32_t frameIndex) const;
 
     void SetSortedShapeReuse(bool enable);
     void SetShapeRefit(bool enable);
@@ -655,7 +681,8 @@ private:
                                         std::vector<nvrhi::rt::InstanceDesc> &instances);
     void BuildOrGrowTopLevelAccelStruct(nvrhi::ICommandList *pCommandList,
                                         uint32_t frameIndex,
-                                        const std::vector<nvrhi::rt::InstanceDesc> &instances);
+                                        const std::vector<nvrhi::rt::InstanceDesc> &instances,
+                                        uint32_t reserveHeadroom = 0u);
     void EvaluateInstancedDirtyAabbs(uint32_t frameIndex,
                                      const ShGeometryInstance *stagingRecords,
                                      std::vector<DirtyDynamicAabb> &currentAabbs);
@@ -679,6 +706,51 @@ private:
                            uint32_t rayCullMaskWorld,
                            bool allowGeometryWithSkyFlag,
                            std::vector<nvrhi::rt::InstanceDesc> &instances);
+
+    struct DynamicFilterBuildContext
+    {
+        const VertexCollector &collector;
+        const DynamicCopies &copies;
+        VkDeviceAddress vertexBufferAddress = 0;
+        VkDeviceAddress indexBufferAddress = 0;
+        VkDeviceAddress transformsBufferAddress = 0;
+        const VkTransformMatrixKHR *transforms = nullptr;
+        uint32_t rayCullMaskWorld = 0;
+        bool allowGeometryWithSkyFlag = false;
+    };
+
+    void PrepareDynamicSlotBlas(nvrhi::ICommandList *pCommandList, const TopLevelDynamicInputs &inputs);
+    DynamicBlas *FindOrCreateDynamicBlas(uint32_t frameIndex, uint32_t filter);
+    uint32_t PopulateDynamicBlasGeometry(DynamicBlas &blas,
+                                         const std::vector<VkAccelerationStructureGeometryKHR> &geoms,
+                                         const std::vector<VkAccelerationStructureBuildRangeInfoKHR> &ranges,
+                                         const DynamicFilterBuildContext &ctx);
+    bool EnsureDynamicBlasReady(DynamicBlas &blas,
+                                const std::vector<uint32_t> &shape,
+                                uint32_t listPrimitives,
+                                bool &createdThisFrame);
+    void RecordDynamicBlasBuiltStats(DynamicBlas &blas,
+                                     const std::vector<VkAccelerationStructureGeometryKHR> &geoms,
+                                     const std::vector<VkAccelerationStructureBuildRangeInfoKHR> &ranges);
+    void BuildOrUpdateDynamicFilterBlas(nvrhi::ICommandList *pCommandList,
+                                        uint32_t frameIndex,
+                                        uint32_t filter,
+                                        const DynamicFilterBuildContext &ctx);
+    void RecordDynamicShapeFailure(DynamicBlas &blas, const std::vector<uint32_t> &shape);
+    bool RecreateDynamicBlasHandle(DynamicBlas &blas, const std::vector<uint32_t> &shape);
+    void AppendPreparedDynamicInstances(uint32_t frameIndex,
+                                        uint32_t rayCullMaskWorld,
+                                        bool allowGeometryWithSkyFlag,
+                                        std::vector<nvrhi::rt::InstanceDesc> &instances);
+    void AppendBuiltParticleProxyInstance(uint32_t frameIndex, std::vector<nvrhi::rt::InstanceDesc> &instances);
+    void AppendBuiltVolumetricSmokeInstance(uint32_t frameIndex, std::vector<nvrhi::rt::InstanceDesc> &instances);
+    void FinalizeTopLevelBuild(nvrhi::ICommandList *pCommandList,
+                               uint32_t frameIndex,
+                               uint32_t rayCullMaskWorld,
+                               bool allowGeometryWithSkyFlag,
+                               bool disableRayTracedGeometry,
+                               std::vector<nvrhi::rt::InstanceDesc> &instances,
+                               bool summaryDue);
 
     // Uploads the frame's particle proxies: the records to the slot's proxy buffer (set 5's SRV),
     // the world-space AABBs to the slot's AABB buffer and the AABB BLAS rebuild from it. Creates
@@ -846,7 +918,7 @@ private:
     uint32_t prevLiquidWaveRing = 0;
     bool hasPrevLiquidWaveRing = false;
     bool staticBuilt = false;
-    bool staticCreationFailed = false;
+    std::atomic<bool> staticCreationFailed{ false };
     uint32_t staticGeneration = 0;
 
     rgl::unordered_map<uint64_t, CachedInstancedBlas> instancedBlas;
@@ -885,10 +957,19 @@ private:
     // the reflect/refract pass read.
     bool particleProxyActive[MAX_FRAMES_IN_FLIGHT] = {};
 
+    bool EnsureGpuParticleBlas(uint32_t frameIndex, nvrhi::IBuffer *pAabbBuffer, uint32_t aabbCount);
+
     nvrhi::BufferHandle smokeAabbBuffer[MAX_FRAMES_IN_FLIGHT];
     uint64_t smokeAabbCapacity[MAX_FRAMES_IN_FLIGHT] = {};
     nvrhi::rt::AccelStructHandle smokeBlas[MAX_FRAMES_IN_FLIGHT];
     bool smokeProxyActive[MAX_FRAMES_IN_FLIGHT] = {};
+    nvrhi::rt::AccelStructHandle gpuParticleBlas[MAX_FRAMES_IN_FLIGHT];
+    uint32_t gpuParticleBlasCapacity[MAX_FRAMES_IN_FLIGHT] = {};
+    bool gpuParticleProxyActive[MAX_FRAMES_IN_FLIGHT] = {};
+    std::vector<nvrhi::rt::InstanceDesc> lastTlasInstances[MAX_FRAMES_IN_FLIGHT];
+    bool preparedDynamicReady[MAX_FRAMES_IN_FLIGHT] = {};
+    bool preparedParticleReady[MAX_FRAMES_IN_FLIGHT] = {};
+    bool preparedSmokeReady[MAX_FRAMES_IN_FLIGHT] = {};
 
     // The one-time evidence line: printed after the static decision so that its figures are final,
     // with a grace period for a scene that never brings static geometry.

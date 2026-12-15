@@ -357,6 +357,7 @@ public:
                 PrintFunction pfnPrint);
 
     bool IsCreated() const { return created; }
+    bool IsReadyForParallel(uint32_t frameIndex, uint32_t width, uint32_t height) const;
 
     void SetCloudShadow(nvrhi::ITexture *texture, nvrhi::ISampler *sampler)
     {
@@ -376,7 +377,7 @@ public:
     void SetBlueNoiseTexture(nvrhi::ITexture *pBlueNoise);
 
     void SetLightShaftVolume(nvrhi::ITexture *pVolume, nvrhi::ITexture *pInjection,
-                             nvrhi::ISampler *pVolumeSampler);
+                             nvrhi::ISampler *pVolumeSampler, nvrhi::ITexture *pDepthBounds = nullptr);
     void SetSmokeNoise(nvrhi::ITexture *pNoise3D, nvrhi::ISampler *pNoiseSampler);
     void SetOccluderDepthTexture(uint32_t frameIndex, nvrhi::ITexture *pTexture);
 
@@ -477,6 +478,7 @@ private:
         nvrhi::ISampler *lightShaftVolumeSampler = nullptr;
         nvrhi::ITexture *smokeNoiseTexture = nullptr;
         nvrhi::ISampler *smokeNoiseSampler = nullptr;
+        nvrhi::ITexture *lightShaftDepthBoundsTexture = nullptr;
         nvrhi::ITexture *occluderDepthTexture = nullptr;
         uint64_t occluderDepthHandle = 0;
 
@@ -533,6 +535,7 @@ private:
     bool EnsureOccluderDependentSets(uint32_t frameIndex, nvrhi::ICommandList *pCommandList);
     void EnsureOccluderDepthFallbackCleared(nvrhi::ICommandList *pCommandList);
     void ReleaseLightShaftHistory();
+    bool CreateLightShaftFallbackTextures();
     bool CreateLightShaftLayoutsAndFallback();
     bool CreateTraceAndFilterPipelines();
     bool CreateLightShaftPipelines();
@@ -655,9 +658,12 @@ private:
     nvrhi::TextureHandle lightShaftVolumeFallback;
     nvrhi::SamplerHandle lightShaftVolumeFallbackSampler;
     bool lightShaftVolumeFallbackCleared = false;
+    nvrhi::TextureHandle lightShaftDepthBoundsFallback;
+    bool lightShaftDepthBoundsFallbackCleared = false;
     nvrhi::ITexture *lightShaftVolumeTexture = nullptr;
     nvrhi::ITexture *lightShaftInjectionTexture = nullptr;
     nvrhi::ISampler *lightShaftVolumeSampler = nullptr;
+    nvrhi::ITexture *lightShaftDepthBoundsTexture = nullptr;
     nvrhi::TextureHandle smokeNoiseFallback;
     nvrhi::SamplerHandle smokeNoiseFallbackSampler;
     bool smokeNoiseFallbackCleared = false;

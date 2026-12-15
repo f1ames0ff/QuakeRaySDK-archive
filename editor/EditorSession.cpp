@@ -713,42 +713,55 @@ void AppendWaterOwnedValues(const EditorMaterialParams &params,
 void AppendOwnedLightAndShaftTailValues(const EditorMaterialParams &params,
                                         std::vector<std::pair<const char *, std::string>> &values)
 {
-    if (params.lightMinArea > 0.0f)
-    {
-        values.emplace_back("light_min_area", FormatFloat(params.lightMinArea));
-    }
     if (params.disabledStagesMask != 0u)
     {
         values.emplace_back("disabled_stages", std::to_string(params.disabledStagesMask));
     }
-    if (params.lightShafts)
+    if (params.luma)
     {
-        values.emplace_back("light_shafts", "true");
-    }
-    if (params.lightShaftsPower != 1.0f)
-    {
-        values.emplace_back("light_shafts_power", FormatFloat(params.lightShaftsPower));
-    }
-    if (params.lightShaftsDistance > 0.0f)
-    {
-        values.emplace_back("light_shafts_distance", FormatFloat(params.lightShaftsDistance));
-    }
-    if (params.lightShaftsFalloff != 1.0f)
-    {
-        values.emplace_back("light_shafts_falloff", FormatFloat(params.lightShaftsFalloff));
+        if (params.lightMinArea > 0.0f)
+        {
+            values.emplace_back("light_min_area", FormatFloat(params.lightMinArea));
+        }
+        if (params.lightShafts)
+        {
+            values.emplace_back("light_shafts", "true");
+        }
+        if (params.lightShaftsPower != 1.0f)
+        {
+            values.emplace_back("light_shafts_power", FormatFloat(params.lightShaftsPower));
+        }
+        if (params.lightShaftsDistance > 0.0f)
+        {
+            values.emplace_back("light_shafts_distance", FormatFloat(params.lightShaftsDistance));
+        }
+        if (params.lightShaftsFalloff != 1.0f)
+        {
+            values.emplace_back("light_shafts_falloff", FormatFloat(params.lightShaftsFalloff));
+        }
     }
     AppendOwnedHeatHazeTailValues(params, values);
+}
+
+bool HasOwnedEmissivePayloadKeys(const EditorMaterialParams &params)
+{
+    return !params.emissiveTexture.empty() || params.hasColorEmissive ||
+           !params.emissiveBlocks.empty() || params.emissiveFactor != 1.0f ||
+           params.lumaBlend >= 0;
 }
 
 void AppendOwnedSectionToggleValues(
     const EditorMaterialParams &params,
     std::vector<std::pair<const char *, std::string>> &values)
 {
-    if (!params.emissiveEnabled &&
-        (!params.emissiveTexture.empty() || params.hasColorEmissive ||
-         !params.emissiveBlocks.empty() || params.emissiveFactor != 1.0f || params.lumaBlend >= 0))
+    const bool hasOtherEmissiveKeys = HasOwnedEmissivePayloadKeys(params);
+    if (!params.emissiveEnabled && hasOtherEmissiveKeys)
     {
         values.emplace_back("emissive_enabled", "false");
+    }
+    else if (params.emissiveEnabled && !hasOtherEmissiveKeys)
+    {
+        values.emplace_back("emissive_enabled", "true");
     }
     if (!params.glossEnabled &&
         (!params.glossTexture.empty() || params.roughnessOverride >= 0.0f ||
@@ -851,6 +864,44 @@ void AppendOwnedTextureAndBumpValues(
     if (params.parallaxScale != 0.0f)
     {
         append("parallax_scale", FormatFloat(params.parallaxScale));
+    }
+}
+
+void AppendOwnedMaterialLightValues(const EditorMaterialParams &params,
+                                    std::vector<std::pair<const char *, std::string>> &values)
+{
+    if (!params.luma)
+    {
+        return;
+    }
+
+    auto append = [&values](const char *key, const std::string &value) {
+        values.emplace_back(key, value);
+    };
+
+    if (params.lightStyles)
+    {
+        append("light_styles", "true");
+    }
+    if (params.hasLightColor)
+    {
+        append("light_color", FormatColor(params.lightColor));
+    }
+    if (params.lightBrightness != 1.0f)
+    {
+        append("light_brightness", FormatFloat(params.lightBrightness));
+    }
+    if (params.lightFocus > 0.0f)
+    {
+        append("light_focus", FormatFloat(params.lightFocus));
+    }
+    if (params.lightFocusSoft >= 0.0f)
+    {
+        append("light_focus_soft", FormatFloat(params.lightFocusSoft));
+    }
+    if (params.lightProjector)
+    {
+        append("light_projector", "true");
     }
 }
 
@@ -958,35 +1009,7 @@ std::vector<std::pair<const char *, std::string>> OwnedValues(const EditorMateri
     }
 
     // QRE_WriteMaterial writes the light group's own keys, in this order, after the blocks.
-    if (params.lightStyles)
-    {
-        append("light_styles", "true");
-    }
-
-    if (params.hasLightColor)
-    {
-        append("light_color", FormatColor(params.lightColor));
-    }
-
-    if (params.lightBrightness != 1.0f)
-    {
-        append("light_brightness", FormatFloat(params.lightBrightness));
-    }
-
-    if (params.lightFocus > 0.0f)
-    {
-        append("light_focus", FormatFloat(params.lightFocus));
-    }
-
-    if (params.lightFocusSoft >= 0.0f)
-    {
-        append("light_focus_soft", FormatFloat(params.lightFocusSoft));
-    }
-
-    if (params.lightProjector)
-    {
-        append("light_projector", "true");
-    }
+    AppendOwnedMaterialLightValues(params, values);
 
     AppendOwnedTailValues(params, values);
     return values;
@@ -2064,6 +2087,7 @@ struct MaterialReadToggleFlags
 {
     bool hasSssStrength = false;
     bool hasEmissiveEnabled = false;
+    bool clearedEmissiveTexture = false;
     bool hasGlossEnabled = false;
     bool hasSssEnabled = false;
 };
@@ -2140,9 +2164,17 @@ void InferMissingEmissiveAndGlossToggles(EditorMaterialParams &params,
 {
     if (!flags.hasEmissiveEnabled)
     {
-        params.emissiveEnabled = params.emissiveEnabled || !params.emissiveTexture.empty() ||
-                                 params.hasColorEmissive || params.emissiveFactor != 1.0f ||
-                                 params.lumaBlend >= 0;
+        const bool hasEmissivePayload =
+            !params.emissiveTexture.empty() || params.hasColorEmissive ||
+            params.emissiveFactor != 1.0f || params.lumaBlend >= 0;
+        if (flags.clearedEmissiveTexture && !hasEmissivePayload)
+        {
+            params.emissiveEnabled = false;
+        }
+        else
+        {
+            params.emissiveEnabled = params.emissiveEnabled || hasEmissivePayload;
+        }
     }
     if (!flags.hasGlossEnabled)
     {
@@ -3657,6 +3689,21 @@ bool ApplyMaterialTextureAndBumpKey(std::string_view key, std::string_view value
     return false;
 }
 
+bool HandleMaterialTextureAndBumpKey(std::string_view key, std::string_view value,
+                                     EditorMaterialParams &params,
+                                     MaterialReadToggleFlags &toggleFlags)
+{
+    if (!ApplyMaterialTextureAndBumpKey(key, value, params))
+    {
+        return false;
+    }
+    if (key == "texture_emissive" && params.emissiveTexture.empty())
+    {
+        toggleFlags.clearedEmissiveTexture = true;
+    }
+    return true;
+}
+
 } // namespace
 
 bool EditorMaterialsDocument::ReadMaterial(const std::string &name, EditorMaterialParams &params) const
@@ -3696,7 +3743,7 @@ bool EditorMaterialsDocument::ReadMaterial(const std::string &name, EditorMateri
 
         const std::string_view value = ValueOf(line);
 
-        if (ApplyMaterialTextureAndBumpKey(key, value, params))
+        if (HandleMaterialTextureAndBumpKey(key, value, params, toggleFlags))
         {
             continue;
         }
@@ -3826,6 +3873,22 @@ OwnedEntryValues(const EditorMaterialEntry &entry)
     if (entry.clearDefaultEmissive && entry.params.emissiveTexture.empty())
     {
         values.emplace_back("texture_emissive", "NONE");
+    }
+    if (entry.clearDefaultEmissiveEnabled && !entry.params.emissiveEnabled)
+    {
+        bool hasEmissiveEnabledKey = false;
+        for (const auto &kv : values)
+        {
+            if (std::string_view(kv.first) == "emissive_enabled")
+            {
+                hasEmissiveEnabledKey = true;
+                break;
+            }
+        }
+        if (!hasEmissiveEnabledKey)
+        {
+            values.emplace_back("emissive_enabled", "false");
+        }
     }
     if (entry.clearDefaultMirror && !entry.params.mirror)
     {

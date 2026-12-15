@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -108,6 +109,7 @@ public:
         float worldHalfSizeInv[4];
         float sunDirection[4];
         float sunColor[4];
+        // [0..2]: ambient fog self-emission RGB; [3]: local light-shaft scatter density (1/m).
         float mediumEmissive[4];
         // [0..2]: previous camera position; [3] > 0.5f: transparencyFroxels already pre-populated.
         float prevCameraPosition[4];
@@ -152,6 +154,33 @@ public:
 
     bool IsCreated() const { return created; }
     bool HasAllocatedTargets() const { return targetsAllocated; }
+    bool IsReadyForParallel(uint32_t frameIndex,
+                            uint32_t reqX,
+                            uint32_t reqY,
+                            uint32_t reqZ,
+                            uint32_t renderWidth,
+                            uint32_t renderHeight) const
+    {
+        if (!created || !targetsAllocated || !dummySmokeCleared || !depthBoundsCleared ||
+            frameIndex >= MAX_FRAMES_IN_FLIGHT)
+        {
+            return false;
+        }
+        const uint32_t expectedX = std::clamp(reqX, 32u, MAX_VOLUME_SIZE_X);
+        const uint32_t expectedY = std::clamp(reqY, 32u, MAX_VOLUME_SIZE_Y);
+        const uint32_t expectedZ = std::clamp(reqZ, 16u, MAX_VOLUME_SIZE_Z);
+        if (volumeSizeX != expectedX || volumeSizeY != expectedY || volumeSizeZ != expectedZ)
+        {
+            return false;
+        }
+        const Target &slot = targets[frameIndex];
+        return IsTargetReady(slot) && slot.depthBoundsSet != nullptr &&
+               slot.depthWorldWidth == renderWidth && slot.depthWorldHeight == renderHeight;
+    }
+    bool IsDryReadyForParallel() const
+    {
+        return created && dryResources.initialized && dryResources.cleared;
+    }
     void ReleaseTargets();
 
     using DepthBoundsInput = qray::DepthBoundsInput;
@@ -181,6 +210,7 @@ public:
 
     nvrhi::ITexture *GetTexture(uint32_t frameIndex) const;
     nvrhi::ITexture *GetInjectionTexture(uint32_t frameIndex) const;
+    nvrhi::ITexture *GetDepthBoundsTexture(uint32_t frameIndex) const;
     nvrhi::ISampler *GetSampler() const { return sampler; }
     bool ConsumeHistoryReset();
     void SetCloudShadow(nvrhi::ITexture *pTexture, nvrhi::ISampler *pSampler)

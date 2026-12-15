@@ -11,7 +11,7 @@ with [embedding.md](embedding.md) for a walkthrough and use
 The [host feature matrix](host-feature-matrix.md) links the focused guides for
 sun/god rays, lights/DTAL/NEE, GI/ReSTIR/denoiser and other frame blocks.
 
-Current API version: `QR_API_VERSION 1.11.0000`.
+Current API version: `QR_API_VERSION 1.12.0000`.
 
 The package is source-level: rebuild the host and SDK together when updating.
 `QR_API_VERSION`, `QR_SPATIAL_CONVENTION_VERSION` and the in/out
@@ -365,7 +365,7 @@ host's entity or map format.
 | `qrSetFrameGeneration` | Request `QrFrameGenerationMode` (`OFF`, `FSR4`, `FSR3`) and async-compute / debug line flags via `QrFrameGenerationInfo` (recreates swapchain when toggled). |
 | `qrGetFrameGenerationStatus` | Read live availability, active state, provider versions (`pUpscaleProvider`, `pFrameGenerationProvider`, `pSwapchainProvider`), and `presentedFpsX10` (actual presented FPS including generated frames). |
 
-At runtime, the FidelityFX loader discovers the signed AMD add-on DLLs (`amd_fidelityfx_loader_vk.dll` + signed provider DLLs) or the open-source `Source/FidelityFX_SDK_1.1.4` provider in priority order: `$QRAY_FFX_DIR`, `<exe>/` and `<exe>/ffx/`, renderer module directory, and system search paths. Neither `QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4` nor `QR_FRAME_GENERATION_MODE_FSR4` silently falls back to analytical 3.x; hosts should expose explicit unavailable states when missing (for example on Linux, where signed AMD FSR 4 binaries are not shipped). While frame generation is active on the swapchain, the SDK enforces `QR_PRESENT_MODE_VSYNC` (`VK_PRESENT_MODE_FIFO_KHR`) to preserve valid interpolation pacing and restores the caller's requested present mode once frame generation turns off.
+At runtime, the FidelityFX loader discovers providers in priority order: `$QRAY_FFX_DIR`, `<exe>/` and `<exe>/ffx/`, renderer module directory (and `<module>/ffx/`), and system search paths. On Windows it loads the signed AMD add-on DLLs (`amd_fidelityfx_loader_vk.dll` + signed provider DLLs) or `amd_fidelityfx_vk.dll`; on Linux it can load both a preferred ML provider (`libamd_fidelityfx_loader_vk.so`, `libamd_fidelityfx_upscaler_vk.so`, or `amd_fidelityfx_upscaler_vk.so`) and the open-source `Source/FidelityFX_SDK_1.1.4` fallback (`libamd_fidelityfx_vk.so`), routing each context directly to its owning library. `QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4` queries loaded providers dynamically on both Windows and Linux with no silent fallback to analytical 3.x (hosts report `"Not available"` when no ML provider is loaded), while `QR_FRAME_GENERATION_MODE_FSR4` remains disabled on native Linux until official Linux FG 4.x binaries exist. While frame generation is active on the swapchain, the SDK enforces `QR_PRESENT_MODE_VSYNC` (`VK_PRESENT_MODE_FIFO_KHR`) to preserve valid interpolation pacing and restores the caller's requested present mode once frame generation turns off.
 
 For the recommended flow, call `qrAcquireFrame` after a successful
 `qrStartFrame` and run it alongside preparation and upload of frame-scoped
@@ -422,7 +422,7 @@ owns all output images. Optional pointer blocks select rendering features:
 | `QrDrawFrameTexturesParams` | Normal strength, material sampling (`samplerMipmapMode`: trilinear linear / bilinear nearest; `samplerAnisotropy`: `0` = default 16x clamped to device limit, `1` = off, `2/4/8/16`), emission and light-style behavior. |
 | `QrDrawFrameLevelFogParams` | Global level fog color and density. |
 | `QrDrawFrameDebugParams` | Diagnostic visualization flags. |
-| `QrDrawFramePostEffectsParams` | Wipe, radial/motion blur, tint, bloom, spherical lens flare, HDR distortion, color grading, sharpen, DOF, vignette, film grain, local exposure and gameplay effects. |
+| `QrDrawFramePostEffectsParams` | Wipe, radial/motion blur, tint, bloom, HDR distortion, color grading, sharpen, DOF, vignette, film grain, local exposure and gameplay effects. |
 
 Pass `nullptr` for optional blocks to use renderer defaults. The SDK does not
 retain these pointers after `qrDrawFrame`.
@@ -443,7 +443,6 @@ retain these pointers after `qrDrawFrame`.
 | Function / block | Purpose |
 |---|---|
 | `qrUploadDistortions` | Upload per-frame 3D `QrDistortionPrimitive` emitters (`QR_DISTORTION_TYPE_HEAT_HAZE`, `QR_DISTORTION_TYPE_SHOCKWAVE`, `QR_DISTORTION_TYPE_VORTEX`), cleared on `qrStartFrame`. |
-| `QrPostEffectsLensFlareParams` | Spherical cinema-optics lens flare (`pLensFlare`): HDR threshold/knee, center exclusion, edge fade, peripheral coated ghosts, circular rim arc, veiling glare, chromatic dispersion, optional anamorphic streak and quality tier. |
 | `QrPostEffectsDistortionParams` | HDR refraction post-pass (`pDistortion`): scales heat haze, shockwave, vortex, chromatic dispersion, max pixel offset and quality; emits a per-pixel reactive mask for upscalers. |
 | `QrPostEffectsColorGradingParams` | Scene color grading (`pColorGrading`): temperature, tint, log-pivot contrast, saturation, vibrance and lift/gamma/gain. |
 | `QrPostEffectsMotionBlurParams` | Per-object and optional camera-motion velocity blur (`pMotionBlur`) with sample count, max pixel radius and first-person weapon toggle. |
@@ -456,7 +455,9 @@ mask consumed by FSR 3.1 (`QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3`) and Q2 TAAU
 (`CmQ2TAAU`) to suppress temporal ghosting over refracting pixels.
 
 `QrPostEffectCRT` and `QrDrawFramePostEffectsParams.pCRT` were removed in
-`1.08.0000`.
+`1.08.0000`. `QrPostEffectsLensFlareParams`,
+`QrDrawFramePostEffectsParams.pLensFlare`, and
+`QrComposePostGpuTimings.composeFlareMs` were removed in `1.12.0000`.
 
 ### Readback, screenshots and diagnostics
 

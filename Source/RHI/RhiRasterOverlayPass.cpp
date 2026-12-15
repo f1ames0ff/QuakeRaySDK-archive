@@ -1226,6 +1226,7 @@ void RhiRasterOverlayPass::InvokeCustomOverlay(nvrhi::ICommandList *pCommandList
     ctx.pPingLfShTexture = target.smokePingLfShTexture;
     ctx.pPingLfCocgTexture = target.smokePingLfCocgTexture;
     ctx.pPongHfTexture = target.directPongHfTexture;
+    ctx.pQ2GlassFilterTexture = target.glassMaskTexture;
     ctx.pTonemappingBuffer = target.tonemappingBuffer;
     ctx.pDefaultViewProj = defaultViewProj;
     ctx.width = width;
@@ -2548,6 +2549,11 @@ void RhiRasterOverlayPass::RecordParticlePointDraws(nvrhi::ICommandList *pComman
 
 void RhiRasterOverlayPass::ReleaseTargets()
 {
+    for (nvrhi::ITexture *&texture : occluderDepthTextures)
+    {
+        texture = nullptr;
+    }
+
     for (Target &target : targets)
     {
         ReleaseTarget(target);

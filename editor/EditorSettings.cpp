@@ -344,26 +344,6 @@ void PopulateSkyParams(const EditorRenderSettings &settings, const float sunDire
     sky.skyColorSaturation = settings.cloudsAlpha;
 }
 
-void PopulateLensFlareParams(const EditorRenderSettings &settings, QrPostEffectsLensFlareParams &out)
-{
-    out = {};
-    out.isActive = (settings.lensFlareEnabled && settings.lensFlareIntensity > 0.0f) ? 1 : 0;
-    out.intensity = Clamp(settings.lensFlareIntensity, 0.0f, 4.0f);
-    out.threshold = Clamp(settings.lensFlareThreshold, 0.0f, 50.0f);
-    out.knee = Clamp(settings.lensFlareKnee, 0.0f, 1.0f);
-    out.centerExclusion = Clamp(settings.lensFlareCenterExclusion, 0.0f, 1.0f);
-    out.edgeFade = Clamp(settings.lensFlareEdgeFade, 0.1f, 1.5f);
-    out.ghostCount = uint32_t(std::clamp(settings.lensFlareGhostCount, 0, 8));
-    out.ghostDispersal = Clamp(settings.lensFlareGhostDispersal, 0.05f, 1.0f);
-    out.arcIntensity = Clamp(settings.lensFlareArcIntensity, 0.0f, 4.0f);
-    out.arcRadius = Clamp(settings.lensFlareArcRadius, 0.2f, 1.2f);
-    out.arcWidth = Clamp(settings.lensFlareArcWidth, 0.01f, 0.5f);
-    out.veilingIntensity = Clamp(settings.lensFlareVeiling, 0.0f, 2.0f);
-    out.chromaticDispersion = Clamp(settings.lensFlareChromatic, 0.0f, 5.0f);
-    out.anamorphicIntensity = Clamp(settings.lensFlareAnamorphic, 0.0f, 2.0f);
-    out.quality = uint32_t(std::clamp(settings.lensFlareQuality, 0, 1));
-}
-
 void PopulateColorGradingParams(const EditorRenderSettings &settings,
                                 QrPostEffectsColorGradingParams &out)
 {
@@ -456,7 +436,6 @@ void PopulatePostEffectParams(const EditorRenderSettings &settings, EditorFrameP
     out.chromaticAberration.intensity = Clamp(settings.chromaticAberration, 0.0f, 4.0f);
     out.chromaticAberration.isActive = out.chromaticAberration.intensity > 0.0f ? 1 : 0;
 
-    PopulateLensFlareParams(settings, out.lensFlare);
     PopulateColorGradingParams(settings, out.colorGrading);
     PopulateDistortionAndMotionBlurParams(settings, out);
 
@@ -466,7 +445,6 @@ void PopulatePostEffectParams(const EditorRenderSettings &settings, EditorFrameP
     out.postEffects.pVignette = &out.vignette;
     out.postEffects.pFilmGrain = &out.filmGrain;
     out.postEffects.pSharpen = &out.sharpen;
-    out.postEffects.pLensFlare = &out.lensFlare;
     out.postEffects.pColorGrading = &out.colorGrading;
     out.postEffects.pDistortion = &out.distortion;
     out.postEffects.pMotionBlur = &out.motionBlur;
@@ -1168,18 +1146,6 @@ bool ApplyGlobalFloatSetting(const std::string &name, float value, EditorRenderS
         { "rt_sharpen_strength", &EditorRenderSettings::sharpenStrength },
         { "rt_local_exposure", &EditorRenderSettings::localExposure },
         { "rt_chromatic_aberration", &EditorRenderSettings::chromaticAberration },
-        { "rt_lens_flare_intensity", &EditorRenderSettings::lensFlareIntensity },
-        { "rt_lens_flare_threshold", &EditorRenderSettings::lensFlareThreshold },
-        { "rt_lens_flare_knee", &EditorRenderSettings::lensFlareKnee },
-        { "rt_lens_flare_center_exclusion", &EditorRenderSettings::lensFlareCenterExclusion },
-        { "rt_lens_flare_edge_fade", &EditorRenderSettings::lensFlareEdgeFade },
-        { "rt_lens_flare_ghost_dispersal", &EditorRenderSettings::lensFlareGhostDispersal },
-        { "rt_lens_flare_arc_intensity", &EditorRenderSettings::lensFlareArcIntensity },
-        { "rt_lens_flare_arc_radius", &EditorRenderSettings::lensFlareArcRadius },
-        { "rt_lens_flare_arc_width", &EditorRenderSettings::lensFlareArcWidth },
-        { "rt_lens_flare_veiling", &EditorRenderSettings::lensFlareVeiling },
-        { "rt_lens_flare_chromatic", &EditorRenderSettings::lensFlareChromatic },
-        { "rt_lens_flare_anamorphic", &EditorRenderSettings::lensFlareAnamorphic },
         { "rt_distortion_heathaze", &EditorRenderSettings::heatHazeScale },
         { "rt_distortion_shockwave", &EditorRenderSettings::shockwaveScale },
         { "rt_distortion_vortex", &EditorRenderSettings::vortexScale },
@@ -1238,8 +1204,6 @@ bool ApplyClampedIntSetting(const std::string &name, int32_t integer,
     };
     static constexpr IntBinding kIntBindings[] = {
         { "rt_bloom_quality", &EditorRenderSettings::bloomQuality, 0, 2 },
-        { "rt_lens_flare_ghost_count", &EditorRenderSettings::lensFlareGhostCount, 0, 8 },
-        { "rt_lens_flare_quality", &EditorRenderSettings::lensFlareQuality, 0, 1 },
         { "rt_distortion_quality", &EditorRenderSettings::distortionQuality, 0, 2 },
         { "rt_motionblur_samples", &EditorRenderSettings::motionBlurSamples, 4, 16 },
         { "rt_tonemap", &EditorRenderSettings::tonemapType, 0, int32_t(QR_TONEMAP_MODE_MAX) },
@@ -1273,7 +1237,6 @@ bool ApplyGlobalBoolOrIntSetting(const std::string &name, float value, int32_t i
         { "rt_level_lights", &EditorRenderSettings::levelLights },
         { "rt_model_lights", &EditorRenderSettings::modelLights },
         { "rt_bloom", &EditorRenderSettings::bloomEnabled },
-        { "rt_lens_flare", &EditorRenderSettings::lensFlareEnabled },
         { "rt_distortion", &EditorRenderSettings::distortionEnabled },
         { "rt_motionblur", &EditorRenderSettings::motionBlurEnabled },
         { "rt_motionblur_weapon", &EditorRenderSettings::motionBlurWeapon },
@@ -1549,4 +1512,137 @@ void ApplyEditorCosmicPresetToCustom(int32_t presetIndex, EditorRenderSettings &
             settings.planetRingTilt = p0.ringTilt;
         }
     }
+}
+
+void ResetEditorGlobalLightingSettings(EditorRenderSettings &dst, const EditorRenderSettings &src)
+{
+    dst.truelight = src.truelight;
+    dst.modelLights = src.modelLights;
+    dst.levelLights = src.levelLights;
+    dst.lightGrid = src.lightGrid;
+    dst.restir = src.restir;
+    dst.brightness = src.brightness;
+    dst.globalLightMult = src.globalLightMult;
+    dst.emissionMapBoost = src.emissionMapBoost;
+    dst.emissionLightIntensity = src.emissionLightIntensity;
+    dst.restirCandidates = src.restirCandidates;
+
+    dst.restirGi = src.restirGi;
+    dst.lightVolume = src.lightVolume;
+    dst.lightVolumeRays = src.lightVolumeRays;
+    dst.lightVolumeWeight = src.lightVolumeWeight;
+    dst.radianceCache = src.radianceCache;
+    dst.radianceCacheSplit = src.radianceCacheSplit;
+    dst.radianceCacheCellSize = src.radianceCacheCellSize;
+    dst.radianceCacheLodDistance = src.radianceCacheLodDistance;
+    dst.radianceCacheAge = src.radianceCacheAge;
+    dst.transparencyFroxel = src.transparencyFroxel;
+    dst.transparencyFroxelQuality = src.transparencyFroxelQuality;
+    dst.transparencyFroxelBlend = src.transparencyFroxelBlend;
+    dst.finalGather = src.finalGather;
+    dst.finalGatherQuality = src.finalGatherQuality;
+    dst.ssdo = src.ssdo;
+    dst.ssdoStrength = src.ssdoStrength;
+    dst.ssdoRadius = src.ssdoRadius;
+    dst.asyncCompute = src.asyncCompute;
+
+    dst.tonemapType = src.tonemapType;
+    dst.autoExposure = src.autoExposure;
+    dst.exposureBias = src.exposureBias;
+    dst.tonemapWhite = src.tonemapWhite;
+    dst.tonemapChroma = src.tonemapChroma;
+    dst.tonemapDesat = src.tonemapDesat;
+    dst.tonemapMaxLog = src.tonemapMaxLog;
+    dst.tonemapMinLog = src.tonemapMinLog;
+
+    dst.hdrDisplayMode = src.hdrDisplayMode;
+    dst.hdrPeakNits = src.hdrPeakNits;
+    dst.hdrPaperWhiteNits = src.hdrPaperWhiteNits;
+}
+
+void ResetEditorSkySunSettings(EditorRenderSettings &dst, const EditorRenderSettings &src,
+                               EditorSunState &dstSun, const EditorSunState &srcSun)
+{
+    dst.skyType = src.skyType;
+    dst.skyScale = src.skyScale;
+    dst.skyBrightness = src.skyBrightness;
+    dst.skyLightMultiplier = src.skyLightMultiplier;
+    std::copy_n(src.skyColor, 3, dst.skyColor);
+    dst.atmosphereDensity = src.atmosphereDensity;
+    dst.atmosphereMie = src.atmosphereMie;
+    dst.atmosphereOzone = src.atmosphereOzone;
+    dst.skyAmbientLod = src.skyAmbientLod;
+    dst.skyNee = src.skyNee;
+
+    dstSun = srcSun;
+    dst.sunDiscScale = src.sunDiscScale;
+    std::copy_n(src.sunColor, 3, dst.sunColor);
+    dst.sunDiscSize = src.sunDiscSize;
+
+    dst.timeOfDayEnable = src.timeOfDayEnable;
+    dst.timeOfDay = src.timeOfDay;
+    dst.timeOfDaySpeed = src.timeOfDaySpeed;
+    dst.skyLatitude = src.skyLatitude;
+    dst.skyAzimuth = src.skyAzimuth;
+    dst.starsEnabled = src.starsEnabled;
+    dst.starDensity = src.starDensity;
+    dst.starIntensity = src.starIntensity;
+    dst.moonIntensity = src.moonIntensity;
+    std::copy_n(src.moonColor, 3, dst.moonColor);
+    dst.moonSize = src.moonSize;
+    dst.moonPhase = src.moonPhase;
+
+    dst.cosmicPreset = src.cosmicPreset;
+    dst.cosmicStyle = src.cosmicStyle;
+    dst.cosmicIntensity = src.cosmicIntensity;
+    dst.cosmicSeed = src.cosmicSeed;
+    dst.cosmicScale = src.cosmicScale;
+    std::copy_n(src.cosmicColor1, 3, dst.cosmicColor1);
+    std::copy_n(src.cosmicColor2, 3, dst.cosmicColor2);
+    dst.spaceFactor = src.spaceFactor;
+
+    dst.planetEnabled = src.planetEnabled;
+    dst.planetType = src.planetType;
+    dst.planetSize = src.planetSize;
+    dst.planetPitch = src.planetPitch;
+    dst.planetYaw = src.planetYaw;
+    dst.planetRings = src.planetRings;
+    dst.planetRingTilt = src.planetRingTilt;
+}
+
+void ResetEditorCloudsFogSettings(EditorRenderSettings &dst, const EditorRenderSettings &src)
+{
+    dst.clouds = src.clouds;
+    std::copy_n(src.cloudsColor, 3, dst.cloudsColor);
+    dst.cloudsAlpha = src.cloudsAlpha;
+    dst.cloudsCoverage = src.cloudsCoverage;
+    dst.cloudsDensity = src.cloudsDensity;
+    dst.cloudsSpeed = src.cloudsSpeed;
+    dst.cloudsQuality = src.cloudsQuality;
+    dst.cloudsHeight = src.cloudsHeight;
+    dst.cloudsThickness = src.cloudsThickness;
+    dst.cloudsScale = src.cloudsScale;
+    dst.cloudsType = src.cloudsType;
+    dst.cloudsDetail = src.cloudsDetail;
+    dst.cloudsSoftness = src.cloudsSoftness;
+    dst.cloudsSilverLining = src.cloudsSilverLining;
+
+    dst.cirrusEnabled = src.cirrusEnabled;
+    dst.cirrusCoverage = src.cirrusCoverage;
+    dst.cirrusDensity = src.cirrusDensity;
+    dst.cirrusHeight = src.cirrusHeight;
+    dst.cirrusSpeed = src.cirrusSpeed;
+
+    dst.godRays = src.godRays;
+    dst.godRaysIntensity = src.godRaysIntensity;
+    dst.godRaysSkyThreshold = src.godRaysSkyThreshold;
+    dst.godRaysQuality = src.godRaysQuality;
+
+    dst.lightShafts = src.lightShafts;
+    dst.lightShaftsIntensity = src.lightShaftsIntensity;
+    dst.lightShaftsResolution = src.lightShaftsResolution;
+
+    dst.fogEnabled = src.fogEnabled;
+    std::copy_n(src.fogColor, 3, dst.fogColor);
+    dst.fogDensity = src.fogDensity;
 }

@@ -978,8 +978,48 @@ bool DrawMaterialHeatHazeControls(EditorMaterialParams &params, const EditorMate
     return edited;
 }
 
+bool DrawMaterialLightColorControls(const std::string &matName, EditorMaterialParams &params,
+                                    const EditorMaterialParams &base)
+{
+    bool edited = false;
+    bool ovReset = false;
+    const bool ovChanged =
+        params.hasLightColor != base.hasLightColor ||
+        (params.hasLightColor && !ColorEq(params.lightColor, base.lightColor));
+    edited |= EditorGuiCheckbox("material.light_color_override", &params.hasLightColor,
+                                { ovChanged, true, nullptr, nullptr, &ovReset });
+    if (ovReset)
+    {
+        params.hasLightColor = base.hasLightColor;
+        std::copy_n(base.lightColor, 3, params.lightColor);
+        edited = true;
+    }
+
+    if (params.hasLightColor)
+    {
+        bool lcReset = false;
+        const bool lcChanged = !ColorEq(params.lightColor, base.lightColor);
+        ImGui::PushID(matName.c_str());
+        const bool lcEdited = EditorGuiLightColor(
+            "material.light_color", params.lightColor, nullptr,
+            { lcChanged, true, nullptr, nullptr, &lcReset });
+        ImGui::PopID();
+        if (lcEdited)
+        {
+            edited = true;
+        }
+        if (lcReset)
+        {
+            std::copy_n(base.lightColor, 3, params.lightColor);
+            edited = true;
+        }
+    }
+    return edited;
+}
+
 bool DrawMaterialLightSection(const std::string &matName, EditorMaterialParams &params,
-                              const EditorMaterialParams &base, float globalMinArea)
+                              const EditorMaterialParams &base, float globalMinArea,
+                              bool autoEmissiveActive)
 {
     EditorGuiSectionHeader("Light", "Area light emission parameters when surface casts light.");
     bool edited = false;
@@ -991,24 +1031,7 @@ bool DrawMaterialLightSection(const std::string &matName, EditorMaterialParams &
 
     if (params.luma)
     {
-        bool lcReset = false;
-        const bool lcChanged =
-            params.hasLightColor != base.hasLightColor || !ColorEq(params.lightColor, base.lightColor);
-        ImGui::PushID(matName.c_str());
-        const bool lcEdited = EditorGuiLightColor("material.light_color", params.lightColor, nullptr,
-                                                  { lcChanged, true, nullptr, nullptr, &lcReset });
-        ImGui::PopID();
-        if (lcEdited)
-        {
-            params.hasLightColor = true;
-            edited = true;
-        }
-        if (lcReset)
-        {
-            params.hasLightColor = base.hasLightColor;
-            std::copy_n(base.lightColor, 3, params.lightColor);
-            edited = true;
-        }
+        edited |= DrawMaterialLightColorControls(matName, params, base);
 
         bool lbReset = false;
         edited |= EditorGuiSliderFloat(
@@ -1031,9 +1054,20 @@ bool DrawMaterialLightSection(const std::string &matName, EditorMaterialParams &
             edited |= DrawMaterialLightShaftSliders(params, base);
         }
     }
+    else if (autoEmissiveActive)
+    {
+        ImGui::TextDisabled("Emissive NEE is on: emissive texture still casts automatic fill light.");
+    }
 
-    edited |= DrawMaterialHeatHazeControls(params, base);
     return edited;
+}
+
+bool DrawMaterialHeatHazeSection(EditorMaterialParams &params, const EditorMaterialParams &base)
+{
+    EditorGuiSectionHeader(
+        "Heat Haze",
+        "Refractive rising heat distortion above hot surfaces (works without Cast Area Light).");
+    return DrawMaterialHeatHazeControls(params, base);
 }
 
 static constexpr const char *kLumaBlendLabels[] = {
@@ -1649,6 +1683,7 @@ bool DrawLightCommonFields(EditorLight &light, const EditorLight *baseLight, boo
     if (baseLight != nullptr && clrReset)
     {
         SetEditorLightTint(light, baseLight->tint);
+        light.hasColor = baseLight->hasColor;
         edited = true;
     }
 
@@ -2005,7 +2040,6 @@ void DrawSystemSurfaceAndPostControls(EditorRenderSettings &s, const EditorRende
     ResetIfClicked(s.normalMapStrength, b.normalMapStrength, &nmReset);
 }
 
-#ifdef _WIN32
 void DrawFsr4UpscaleControl(QrInstance instance, EditorRenderSettings &s, const EditorRenderSettings &b)
 {
     const bool fsr4Avail = instance != nullptr &&
@@ -2042,19 +2076,30 @@ void DrawFrameGenModeControls(QrInstance instance, EditorRenderSettings &s, cons
                           qrIsFrameGenerationAvailable(instance, QR_FRAME_GENERATION_MODE_FSR3) == QR_TRUE;
     if (!fg4Avail && !fg3Avail)
     {
+#ifndef _WIN32
+        static constexpr const char *kUnavailable[] = { "Not available on Linux" };
+        static constexpr const char *kUnavailableTip = "AMD FSR 4 Frame Generation is not supported on Linux";
+#else
         static constexpr const char *kUnavailable[] = { "Not available" };
+        static constexpr const char *kUnavailableTip = "AMD Frame Generation is not available";
+#endif
         int32_t unavailableIdx = 0;
         bool unavailableAsync = false;
         EditorGuiCombo("rt_framegen", &unavailableIdx, kUnavailable, 1,
-                       { false, false, "AMD Frame Generation is not available", nullptr, nullptr });
+                       { false, false, kUnavailableTip, nullptr, nullptr });
         EditorGuiCheckbox("rt_framegen_async", &unavailableAsync,
-                          { false, false, "AMD Frame Generation is not available", nullptr, nullptr });
+                          { false, false, kUnavailableTip, nullptr, nullptr });
         return;
     }
 
+#ifndef _WIN32
+    const char *fsr4Label = fg4Avail ? "AMD FSR 4" : "AMD FSR 4 (Not supported on Linux)";
+#else
+    const char *fsr4Label = fg4Avail ? "AMD FSR 4" : "AMD FSR 4 (Not available)";
+#endif
     const char *kFgItems[3] = {
         "off",
-        fg4Avail ? "AMD FSR 4" : "AMD FSR 4 (Not available)",
+        fsr4Label,
         fg3Avail ? "AMD FSR 3" : "AMD FSR 3 (Not available)",
     };
     int32_t fgMode = std::clamp(s.frameGenMode, 0, 2);
@@ -2062,7 +2107,7 @@ void DrawFrameGenModeControls(QrInstance instance, EditorRenderSettings &s, cons
     if (EditorGuiCombo("rt_framegen", &fgMode, kFgItems, 3,
                        { fgMode != std::clamp(b.frameGenMode, 0, 2), true, nullptr, nullptr, &fgReset }))
     {
-        const bool chosenAvail = (fgMode == 0) || (fgMode == 1 && fg4Avail) || (fgMode == 2 && fg3Avail);
+        const bool chosenAvail = (fgMode == 0) || (fgMode == 1 ? fg4Avail : fg3Avail);
         if (chosenAvail)
         {
             s.frameGenMode = fgMode;
@@ -2075,35 +2120,15 @@ void DrawFrameGenModeControls(QrInstance instance, EditorRenderSettings &s, cons
                       { s.frameGenAsync != b.frameGenAsync, true, nullptr, nullptr, &fgAsyncReset });
     ResetIfClicked(s.frameGenAsync, b.frameGenAsync, &fgAsyncReset);
 }
-#endif
 
 void DrawFrameGenerationControls(QrInstance instance, EditorRenderSettings &s, const EditorRenderSettings &b)
 {
-#ifndef _WIN32
-    (void)instance;
-    (void)s;
-    (void)b;
-    static constexpr const char *kLinuxUnavailable[] = { "Not available on Linux" };
-    int32_t unavailableIdx = 0;
-    bool unavailableAsync = false;
-    EditorGuiCombo("rt_upscale_fsr4", &unavailableIdx, kLinuxUnavailable, 1,
-                   { false, false, "Not available on Linux", nullptr, nullptr });
-    EditorGuiCombo("rt_framegen", &unavailableIdx, kLinuxUnavailable, 1,
-                   { false, false, "Not available on Linux", nullptr, nullptr });
-    EditorGuiCheckbox("rt_framegen_async", &unavailableAsync,
-                      { false, false, "Not available on Linux", nullptr, nullptr });
-#else
     DrawFsr4UpscaleControl(instance, s, b);
     DrawFrameGenModeControls(instance, s, b);
-#endif
 }
 
-void DrawSystemRenderSection(QrInstance instance, EditorRenderSettings &s, const EditorRenderSettings &b)
+void DrawVolumetricShaftsControls(EditorRenderSettings &s, const EditorRenderSettings &b)
 {
-    DrawSystemIndirectGiSection(s, b);
-
-    EditorGuiSectionHeader("Light Shafts & Rendering");
-
     bool lsReset = false;
     EditorGuiCheckbox("rt_light_shafts", &s.lightShafts,
                       { s.lightShafts != b.lightShafts, true, nullptr, nullptr, &lsReset });
@@ -2119,6 +2144,14 @@ void DrawSystemRenderSection(QrInstance instance, EditorRenderSettings &s, const
     EditorGuiCombo("rt_light_shafts_resolution", &s.lightShaftsResolution, kResItems, 3,
                    { s.lightShaftsResolution != b.lightShaftsResolution, true, nullptr, nullptr, &lsrReset });
     ResetIfClicked(s.lightShaftsResolution, b.lightShaftsResolution, &lsrReset);
+}
+
+void DrawSystemRenderSection(QrInstance instance, EditorRenderSettings &s, const EditorRenderSettings &b)
+{
+    DrawSystemIndirectGiSection(s, b);
+
+    EditorGuiSectionHeader("Light Shafts & Rendering");
+    DrawVolumetricShaftsControls(s, b);
 
     static constexpr const char *kFsrItems[] = { "off", "native", "quality", "balanced", "performance", "ultra perf" };
     bool fsrReset = false;
@@ -2304,39 +2337,6 @@ void DrawPostBloomControls(EditorRenderSettings &s, const EditorRenderSettings &
     DrawComboSettingRow("rt_bloom_quality", &s.bloomQuality, b.bloomQuality, kBloomQuality, 3);
 }
 
-void DrawPostLensFlareControls(EditorRenderSettings &s, const EditorRenderSettings &b)
-{
-    ImGui::Separator();
-    DrawBoolSettingRow("rt_lens_flare", &s.lensFlareEnabled, b.lensFlareEnabled);
-    if (!s.lensFlareEnabled)
-    {
-        return;
-    }
-    const FloatSettingRow rowsA[] = {
-        { "rt_lens_flare_intensity", &s.lensFlareIntensity, b.lensFlareIntensity, 0.0f, 2.0f, "%.3f" },
-        { "rt_lens_flare_threshold", &s.lensFlareThreshold, b.lensFlareThreshold, 0.5f, 32.0f, "%.2f" },
-        { "rt_lens_flare_knee", &s.lensFlareKnee, b.lensFlareKnee, 0.0f, 1.0f, "%.2f" },
-        { "rt_lens_flare_center_exclusion", &s.lensFlareCenterExclusion, b.lensFlareCenterExclusion, 0.0f, 0.9f, "%.2f" },
-        { "rt_lens_flare_edge_fade", &s.lensFlareEdgeFade, b.lensFlareEdgeFade, 0.1f, 1.5f, "%.2f" },
-    };
-    DrawFloatSettingRows(rowsA, std::size(rowsA));
-    DrawIntSettingRow("rt_lens_flare_ghost_count", &s.lensFlareGhostCount, b.lensFlareGhostCount, 0,
-                      8);
-    const FloatSettingRow rowsB[] = {
-        { "rt_lens_flare_ghost_dispersal", &s.lensFlareGhostDispersal, b.lensFlareGhostDispersal, 0.05f, 1.0f, "%.2f" },
-        { "rt_lens_flare_arc_intensity", &s.lensFlareArcIntensity, b.lensFlareArcIntensity, 0.0f, 4.0f, "%.2f" },
-        { "rt_lens_flare_arc_radius", &s.lensFlareArcRadius, b.lensFlareArcRadius, 0.2f, 1.2f, "%.2f" },
-        { "rt_lens_flare_arc_width", &s.lensFlareArcWidth, b.lensFlareArcWidth, 0.01f, 0.5f, "%.2f" },
-        { "rt_lens_flare_veiling", &s.lensFlareVeiling, b.lensFlareVeiling, 0.0f, 2.0f, "%.2f" },
-        { "rt_lens_flare_chromatic", &s.lensFlareChromatic, b.lensFlareChromatic, 0.0f, 5.0f, "%.2f" },
-        { "rt_lens_flare_anamorphic", &s.lensFlareAnamorphic, b.lensFlareAnamorphic, 0.0f, 2.0f, "%.2f" },
-    };
-    DrawFloatSettingRows(rowsB, std::size(rowsB));
-    static constexpr const char *kFlareQuality[] = { "quarter", "half" };
-    DrawComboSettingRow("rt_lens_flare_quality", &s.lensFlareQuality, b.lensFlareQuality,
-                        kFlareQuality, 2);
-}
-
 void DrawPostMotionBlurControls(EditorRenderSettings &s, const EditorRenderSettings &b)
 {
     ImGui::Separator();
@@ -2451,7 +2451,7 @@ void DrawGlobalLightingSection(EditorRenderSettings &s, const EditorRenderSettin
 
 void DrawGlobalSkySection(EditorRenderSettings &s, const EditorRenderSettings &b)
 {
-    EditorGuiSectionHeader("Sky & Sun");
+    EditorGuiSectionHeader("Sky");
     static constexpr const char *kSkyItems[] = { "classic", "skybox", "procedural" };
     int32_t skyMode = 0;
     if (s.skyType == QR_SKY_TYPE_CUBEMAP)
@@ -2640,14 +2640,10 @@ void DrawGlobalCosmicAndPlanetsSection(EditorRenderSettings &s, const EditorRend
     DrawGlobalPlanetSection(s, b);
 }
 
-void DrawGlobalLightingAndSky(EditorApp &app, EditorRenderSettings &s, const EditorRenderSettings &b,
-                              EditorSunState &sun, const EditorSunState &bsun, bool &outPlaceSun)
+void DrawGlobalSunSection(EditorRenderSettings &s, const EditorRenderSettings &b,
+                          EditorSunState &sun, const EditorSunState &bsun, bool &outPlaceSun)
 {
-    DrawGlobalLightingSection(s, b);
-    DrawGlobalSkySection(s, b);
-    DrawGlobalTimeAndNightSection(s, b);
-    DrawGlobalCosmicAndPlanetsSection(s, b);
-
+    EditorGuiSectionHeader("Sun");
     DrawBoolSettingRow("rt_physical_sun", &sun.enabled, bsun.enabled);
 
     float sunGain = sun.radiance / kEditorSkySunRadiance;
@@ -2681,7 +2677,6 @@ void DrawGlobalLightingAndSky(EditorApp &app, EditorRenderSettings &s, const Edi
         outPlaceSun = true;
     }
     ImGui::Spacing();
-    (void)app;
 }
 
 void DrawGlobalCloudsControls(EditorRenderSettings &s, const EditorRenderSettings &b)
@@ -2800,16 +2795,22 @@ void DrawGlobalTonemapSection(EditorRenderSettings &s, const EditorRenderSetting
                         s.hdrDisplaySupported ? "supported" : "unsupported");
 }
 
-void DrawGlobalAtmosphereSection(EditorRenderSettings &s, const EditorRenderSettings &b)
+void DrawVolumetricCloudsSection(EditorRenderSettings &s, const EditorRenderSettings &b)
 {
-    EditorGuiSectionHeader("Clouds, Volumetrics & Fog");
-
+    EditorGuiSectionHeader("Volumetric Clouds");
     if (s.skyType == QR_SKY_TYPE_PROCEDURAL)
     {
         DrawGlobalCloudsControls(s, b);
         DrawGlobalCirrusControls(s, b);
+        return;
     }
+    ImGui::TextDisabled("Volumetric clouds & cirrus require Procedural sky (Sky & Sun tab).");
+    ImGui::Spacing();
+}
 
+void DrawGodRaysAndShaftsSection(EditorRenderSettings &s, const EditorRenderSettings &b)
+{
+    EditorGuiSectionHeader("God Rays & Volumetric Shafts");
     DrawBoolSettingRow("rt_sky_godrays", &s.godRays, b.godRays);
     const FloatSettingRow rayRows[] = {
         { "rt_sky_godrays_intensity", &s.godRaysIntensity, b.godRaysIntensity, 0.0f, 4.0f, "%.2f" },
@@ -2821,6 +2822,13 @@ void DrawGlobalAtmosphereSection(EditorRenderSettings &s, const EditorRenderSett
     DrawComboSettingRow("rt_sky_godrays_quality", &s.godRaysQuality, b.godRaysQuality,
                         kGodrayQuality, 5);
 
+    ImGui::Separator();
+    DrawVolumetricShaftsControls(s, b);
+}
+
+void DrawLevelFogSection(EditorRenderSettings &s, const EditorRenderSettings &b)
+{
+    EditorGuiSectionHeader("Level Fog");
     const bool wasFogEnabled = s.fogEnabled;
     DrawBoolSettingRow("fog", &s.fogEnabled, b.fogEnabled);
     if (!wasFogEnabled && s.fogEnabled && s.fogDensity <= 0.0f)
@@ -2835,8 +2843,6 @@ void DrawGlobalAtmosphereSection(EditorRenderSettings &s, const EditorRenderSett
         };
         DrawFloatSettingRows(fogRows, std::size(fogRows));
     }
-
-    DrawGlobalTonemapSection(s, b);
 }
 
 void DrawGenerateLightsFromMapButton(int32_t &regenPrompt, uint64_t &loggedRegenLayout)
@@ -3130,7 +3136,7 @@ void EditorApp::PlaceLightOrSunFromPick(const float direction[3], float surfaceD
     AddCustomLight(source, LightSpawn::Clone);
     m_customPlacing = false;
     m_customCloning = -1;
-    m_lightTab = 1;
+    m_lightTab = static_cast<int32_t>(EditorLightTab::Custom);
     SetCursorMode(true);
 }
 
@@ -3164,15 +3170,15 @@ void EditorApp::ToggleAdditiveLightSelection(int32_t light, bool lightCustom)
 
     if (m_selectedLights.empty() && !m_selectedCustomLights.empty())
     {
-        m_lightTab = 1;
+        m_lightTab = static_cast<int32_t>(EditorLightTab::Custom);
     }
     else if (!m_selectedLights.empty() && m_selectedCustomLights.empty())
     {
-        m_lightTab = 0;
+        m_lightTab = static_cast<int32_t>(EditorLightTab::Entity);
     }
-    else if (m_lightTab == 2)
+    else if (!IsEditorLightSelectionTab(m_lightTab))
     {
-        m_lightTab = 0;
+        m_lightTab = static_cast<int32_t>(EditorLightTab::Entity);
     }
 }
 
@@ -3197,7 +3203,7 @@ void EditorApp::SetSingleLightSelection(int32_t light, bool lightCustom)
     {
         m_selectedLights.push_back(light);
     }
-    m_lightTab = lightCustom ? 1 : 0;
+    m_lightTab = static_cast<int32_t>(lightCustom ? EditorLightTab::Custom : EditorLightTab::Entity);
 }
 
 void EditorApp::HandleLightModePick(const float direction[3], float surfaceDistance, bool hitSurface)
@@ -3636,14 +3642,22 @@ void EditorApp::DrawSwitchModSubmenu()
         return;
     }
 
-    for (const std::string &modDir : m_discoveredMods)
+    const std::vector<std::string> labels = FormatEditorSwitchModLabels(m_discoveredMods);
+    for (size_t i = 0; i < m_discoveredMods.size(); ++i)
     {
-        const std::string modName = std::filesystem::path(modDir).filename().string();
+        const std::string &modDir = m_discoveredMods[i];
+        const std::string &label = labels[i];
         const bool active = !m_gamePath.empty() && modDir == m_gamePath;
-        if (ImGui::MenuItem(modName.c_str(), nullptr, active))
+        ImGui::PushID(modDir.c_str());
+        if (ImGui::MenuItem(label.c_str(), nullptr, active))
         {
             RequestSessionAction(PendingSessionAction::OpenMod, modDir, m_modUseOwnYaml);
         }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("%s", modDir.c_str());
+        }
+        ImGui::PopID();
     }
     ImGui::EndMenu();
 }
@@ -3964,7 +3978,7 @@ void DrawFsLevelQuickButtons(std::string &dir, char *buf, size_t bufSize,
 void DrawFsLevelEntryRow(const BrowserDirEntry &entry, std::string &dir, char *buf, size_t bufSize,
                          std::string &selectedFile, std::string &chosenPath)
 {
-    const std::string label = entry.isDir ? ("[DIR] " + entry.name) : entry.name;
+    const std::string label = FormatEditorBrowserEntryLabel(entry.name, entry.isDir);
     const bool selected = !entry.isDir && selectedFile == entry.fullPath;
     const bool clicked = ImGui::Selectable(label.c_str(), selected,
                                            ImGuiSelectableFlags_AllowDoubleClick);
@@ -4097,6 +4111,7 @@ void EditorApp::DrawDetectedModsList(std::string &modToLoad)
                                   (m_selectedModSubdir.empty() && modDir == m_modBrowserDir);
             const std::string label =
                 std::filesystem::path(modDir).filename().string() + "  (" + modDir + ")";
+            ImGui::PushID(modDir.c_str());
             if (ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick))
             {
                 m_selectedModSubdir = modDir;
@@ -4107,6 +4122,7 @@ void EditorApp::DrawDetectedModsList(std::string &modToLoad)
                     modToLoad = modDir;
                 }
             }
+            ImGui::PopID();
         }
     }
     ImGui::EndChild();
@@ -4124,7 +4140,7 @@ void EditorApp::DrawModDirectoryList()
         for (const BrowserDirEntry &entry : ListBrowserDirectory(m_modBrowserDir, false))
         {
             const bool selected = (m_selectedModSubdir == entry.fullPath);
-            const std::string label = "[DIR] " + entry.name;
+            const std::string label = FormatEditorBrowserEntryLabel(entry.name, true);
             if (ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick))
             {
                 m_selectedModSubdir = entry.fullPath;
@@ -4625,7 +4641,6 @@ bool DrawMaterialLumaToggleSection(EditorMaterialParams &params, const EditorMat
 {
     EditorGuiSectionHeader("Emissive", "Emissive texture, blend controls, and mask blocks.");
     const bool hasTexEmis = !params.emissiveTexture.empty();
-    const bool prevEnabled = params.emissiveEnabled;
     bool emisReset = false;
     bool edited = EditorGuiCheckbox(
         "material.emissive", &params.emissiveEnabled,
@@ -4647,7 +4662,9 @@ bool DrawMaterialLumaToggleSection(EditorMaterialParams &params, const EditorMat
         return edited;
     }
 
-    if (hasTexEmis)
+    const bool proceduralMaskActive =
+        !hasTexEmis && params.hasColorEmissive && !params.emissiveBlocks.empty();
+    if (!proceduralMaskActive)
     {
         bool efReset = false;
         edited |= EditorGuiSliderFloat(
@@ -4666,15 +4683,14 @@ bool DrawMaterialLumaToggleSection(EditorMaterialParams &params, const EditorMat
         }
 
         edited |= ResetIfClicked(params.lumaBlend, base.lumaBlend, &blReset);
-    }
-    else if (!prevEnabled)
-    {
-        params.hasColorEmissive = true;
-        if (params.emissiveBlocks.empty())
+
+        if (!hasTexEmis)
         {
-            AppendLumaBlock(params, MaskBlockKind::Color, selectedBlock);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.62f, 0.66f, 0.72f, 1.0f));
+            ImGui::TextWrapped(
+                "Full texture emissive. Add a color, mask, or brush below to restrict glow.");
+            ImGui::PopStyleColor();
         }
-        edited = true;
     }
 
     return edited;
@@ -5761,9 +5777,13 @@ void EditorApp::DrawMaterialEditorBody(int32_t materialIndex, bool showFaceHeade
     edited |= DrawMaterialParticleMediumSection(
         params, base, CountMaterialMediumVolumes(m_runtime.resolvedMediumVolumes, matName));
     const bool wasLight = params.luma;
-    edited |= DrawMaterialLightSection(matName, params, base, m_settings.dtalMinArea);
+    const bool autoEmissiveActive = m_settings.truelight > 0.0f && m_settings.emissiveNee &&
+                                    EditorTextureHasAutoEmissiveSource(matTex, params);
+    edited |= DrawMaterialLightSection(matName, params, base, m_settings.dtalMinArea,
+                                       autoEmissiveActive);
     edited |= MaybeBindSelectedStageOnLightEnable(wasLight, matTex, m_selectedShaderStage,
                                                   m_selectedStageAnimFrame, params);
+    edited |= DrawMaterialHeatHazeSection(params, base);
     if (showFaceHeader)
     {
         DrawSelectedModelLightAction(&matName);
@@ -6060,7 +6080,7 @@ void EditorApp::DrawSelectedModelLightAction(const std::string *expectedMaterial
         {
             SelectLight(lightIdx, false);
             m_editorMode = EditorMode::Light;
-            m_lightTab = 0;
+            m_lightTab = static_cast<int32_t>(EditorLightTab::Entity);
         }
         else
         {
@@ -6118,9 +6138,8 @@ void EditorApp::DrawPostProcessingSection()
 {
     EditorGuiSectionHeader(
         "Post-Processing",
-        "HDR bloom, spherical lens flare, screen distortion, motion blur, color grading and finishing.");
+        "HDR bloom, screen distortion, motion blur, color grading and finishing.");
     DrawPostBloomControls(m_settings, m_baselineSettings);
-    DrawPostLensFlareControls(m_settings, m_baselineSettings);
 
     ImGui::Separator();
     DrawBoolSettingRow("rt_distortion", &m_settings.distortionEnabled, m_baselineSettings.distortionEnabled);
@@ -7197,6 +7216,62 @@ bool EditorApp::DrawMultiLightSpotAndShaftFields(const MultiLightAggregate &agg,
     return DrawCustomLightShaftFields(agg, targets.customLightPtrs);
 }
 
+namespace
+{
+
+bool DrawMultiLightHeatHazeFields(const MultiLightAggregate &agg,
+                                  const std::vector<EditorLight *> &directLightPtrs)
+{
+    if (directLightPtrs.empty())
+    {
+        return false;
+    }
+
+    bool hhVal = agg.heatHaze;
+    if (EditorGuiCheckbox("light.heat_haze", &hhVal,
+                          { false, true, nullptr, nullptr, nullptr, {}, nullptr, false,
+                            agg.mixedHeatHaze }))
+    {
+        ApplyBatchLightHeatHaze(directLightPtrs, hhVal);
+        return true;
+    }
+    if (!agg.anyHeatHaze)
+    {
+        return false;
+    }
+
+    float hsVal = agg.heatHazeStrength;
+    if (EditorGuiSliderFloat("light.heat_haze_strength", &hsVal, 0.0f, 8.0f,
+                             { false, true, nullptr, "%.2f", nullptr, {}, nullptr, false,
+                               agg.mixedHeatHazeStrength }))
+    {
+        ApplyBatchLightHeatHazeStrength(directLightPtrs, hsVal);
+        return true;
+    }
+
+    float hrVal = agg.heatHazeRadius;
+    if (EditorGuiSliderFloat("light.heat_haze_radius", &hrVal, 0.05f, 10.0f,
+                             { false, true, nullptr, "%.2f m", nullptr, {}, nullptr, false,
+                               agg.mixedHeatHazeRadius }))
+    {
+        ApplyBatchLightHeatHazeRadius(directLightPtrs, hrVal);
+        return true;
+    }
+
+    float hhtVal = agg.heatHazeHeight;
+    if (EditorGuiSliderFloat("light.heat_haze_height", &hhtVal, 0.1f, 10.0f,
+                             { false, true, nullptr, "%.2f m", nullptr, {}, nullptr, false,
+                               agg.mixedHeatHazeHeight }))
+    {
+        ApplyBatchLightHeatHazeHeight(directLightPtrs, hhtVal);
+        return true;
+    }
+
+    return false;
+}
+
+} // namespace
+
 void EditorApp::DrawMultiSelectedLightsInspector()
 {
     SyncPrimaryLightSelection();
@@ -7264,7 +7339,8 @@ void EditorApp::DrawMultiSelectedLightsInspector()
         return;
     }
 
-    if (DrawMultiLightSpotAndShaftFields(agg, targets))
+    if (DrawMultiLightSpotAndShaftFields(agg, targets) ||
+        DrawMultiLightHeatHazeFields(agg, targets.directLightPtrs))
     {
         return;
     }
@@ -7306,7 +7382,7 @@ void EditorApp::HandleEntityLightActionButton(EditorLight &light, int32_t action
     if (action == 2)
     {
         AddCustomLight(&light, LightSpawn::Duplicate);
-        m_lightTab = 1;
+        m_lightTab = static_cast<int32_t>(EditorLightTab::Custom);
         return;
     }
     if (action != 3)
@@ -7505,16 +7581,34 @@ void EditorApp::DrawLightEditorCustomTab()
     ImGui::PopID();
 }
 
-void EditorApp::DrawLightEditorGlobalTab()
+void EditorApp::DrawSkyScopeOverrideCheckbox()
 {
     bool levelScope = !m_skyGlobal;
     if (EditorGuiCheckbox("editor.level_sky_overrides", &levelScope, { false, true }))
     {
         SetSkyScope(!levelScope);
     }
+}
+
+void EditorApp::DrawLightEditorGlobalTab()
+{
+    DrawGlobalLightingSection(m_settings, m_baselineSettings);
+    DrawGlobalTonemapSection(m_settings, m_baselineSettings);
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    DrawGenerateLightsFromMapButton(m_regenPrompt, m_loggedRegenLayout);
+    ImGui::Spacing();
+}
+
+void EditorApp::DrawLightEditorSkySunTab()
+{
+    DrawSkyScopeOverrideCheckbox();
+    DrawGlobalSkySection(m_settings, m_baselineSettings);
 
     bool placeSun = false;
-    DrawGlobalLightingAndSky(*this, m_settings, m_baselineSettings, m_sun, m_baselineSun, placeSun);
+    DrawGlobalSunSection(m_settings, m_baselineSettings, m_sun, m_baselineSun, placeSun);
     if (placeSun)
     {
         m_placingSunBackup = m_sun;
@@ -7528,52 +7622,69 @@ void EditorApp::DrawLightEditorGlobalTab()
         m_customCloning = -1;
         SetCursorMode(false);
     }
-    DrawGlobalAtmosphereSection(m_settings, m_baselineSettings);
 
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-    DrawGenerateLightsFromMapButton(m_regenPrompt, m_loggedRegenLayout);
-    ImGui::Spacing();
+    DrawGlobalTimeAndNightSection(m_settings, m_baselineSettings);
+    DrawGlobalCosmicAndPlanetsSection(m_settings, m_baselineSettings);
+}
+
+void EditorApp::DrawLightEditorCloudsFogTab()
+{
+    DrawSkyScopeOverrideCheckbox();
+    DrawVolumetricCloudsSection(m_settings, m_baselineSettings);
+    DrawGodRaysAndShaftsSection(m_settings, m_baselineSettings);
+    DrawLevelFogSection(m_settings, m_baselineSettings);
 }
 
 void EditorApp::ResetActiveLightEditorTab()
 {
-    if ((m_lightTab == 0 || m_lightTab == 1) && HasMultiLightSelection())
+    const EditorLightTab tab = static_cast<EditorLightTab>(m_lightTab);
+    if (IsEditorLightSelectionTab(m_lightTab) && HasMultiLightSelection())
     {
         ResetMultiSelectedLightsToBaseline();
+        return;
     }
-    else if (m_lightTab == 0 && m_selectedLight >= 0)
+
+    switch (tab)
     {
-        ResetEntityEmitterLight(m_selectedLight);
-    }
-    else if (m_lightTab == 1)
-    {
+    case EditorLightTab::Entity:
+        if (m_selectedLight >= 0)
+        {
+            ResetEntityEmitterLight(m_selectedLight);
+        }
+        break;
+    case EditorLightTab::Custom:
         if (const EditorLight *base =
                 BaselineCustomLightAt(m_selectedCustomLight, m_customLights, m_baselineCustomLights))
         {
             m_customLights[size_t(m_selectedCustomLight)] = *base;
             ClearDirtyFlagIfClean();
         }
-    }
-    else if (m_lightTab == 2)
-    {
-        m_settings = m_baselineSettings;
-        m_sun = m_baselineSun;
+        break;
+    case EditorLightTab::Global:
+        ResetEditorGlobalLightingSettings(m_settings, m_baselineSettings);
         ClearDirtyFlagIfClean();
-    }
-    else if (m_lightTab == 3)
-    {
-        ResetSystemTab();
-    }
-    else if (m_lightTab == 4)
-    {
+        break;
+    case EditorLightTab::SkySun:
+        ResetEditorSkySunSettings(m_settings, m_baselineSettings, m_sun, m_baselineSun);
+        ClearDirtyFlagIfClean();
+        break;
+    case EditorLightTab::CloudsFog:
+        ResetEditorCloudsFogSettings(m_settings, m_baselineSettings);
+        ClearDirtyFlagIfClean();
+        break;
+    case EditorLightTab::LocalGi:
         m_localLightVolumes = m_baselineLocalVolumes;
         if (m_selectedLocalVolume >= int32_t(m_localLightVolumes.size()))
         {
             m_selectedLocalVolume = m_localLightVolumes.empty() ? -1 : 0;
         }
         ClearDirtyFlagIfClean();
+        break;
+    case EditorLightTab::System:
+        ResetSystemTab();
+        break;
+    default:
+        break;
     }
 }
 
@@ -7588,32 +7699,40 @@ void EditorApp::DrawLightEditorPanel()
     m_panelLeft = ImGui::GetWindowPos().x;
 
     DrawPanelActionBar(true);
-    static constexpr const char *kTabs[] = { "Entity", "Custom", "Global", "System", "Local GI" };
     bool resetClicked = false;
-    EditorGuiTabs(kTabs, 5, &m_lightTab, true, &resetClicked,
-                  "Reset current light / global / local volume parameters to baseline");
+    EditorGuiTabs(kEditorLightTabLabels, static_cast<int32_t>(EditorLightTab::Count), &m_lightTab,
+                  true, &resetClicked, "Reset current tab parameters to baseline");
     if (resetClicked)
     {
         ResetActiveLightEditorTab();
     }
 
     EditorGuiBeginScroll("##LightScroll");
-    switch (m_lightTab)
+    switch (static_cast<EditorLightTab>(m_lightTab))
     {
-    case 0:
+    case EditorLightTab::Entity:
         DrawLightEditorEntityTab();
         break;
-    case 1:
+    case EditorLightTab::Custom:
         DrawLightEditorCustomTab();
         break;
-    case 2:
+    case EditorLightTab::Global:
         DrawLightEditorGlobalTab();
         break;
-    case 3:
+    case EditorLightTab::SkySun:
+        DrawLightEditorSkySunTab();
+        break;
+    case EditorLightTab::CloudsFog:
+        DrawLightEditorCloudsFogTab();
+        break;
+    case EditorLightTab::LocalGi:
+        DrawLightEditorLocalVolumesTab();
+        break;
+    case EditorLightTab::System:
         DrawSystemTab();
         break;
     default:
-        DrawLightEditorLocalVolumesTab();
+        DrawLightEditorEntityTab();
         break;
     }
     EditorGuiEndScroll();
@@ -7863,7 +7982,7 @@ void EditorApp::DrawSelectedLocalVolumeGizmo(ImDrawList *draw, const EditorLocal
 
 void EditorApp::DrawLocalVolumesViewportExtras()
 {
-    if (m_choosingMode || m_editorMode != EditorMode::Light || m_lightTab != 4 ||
+    if (m_choosingMode || m_editorMode != EditorMode::Light || !IsEditorLightLocalGiTab(m_lightTab) ||
         m_clientWidth == 0 || m_clientHeight == 0)
     {
         return;

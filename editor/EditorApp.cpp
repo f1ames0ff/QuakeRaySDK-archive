@@ -462,7 +462,7 @@ void EditorApp::CloseFile(void *fileHandle, void *)
 
 bool EditorApp::CreateWindowInstance(int showCommand)
 {
-    return m_window.Create("QuakeRay Editor", 1280, 720, m_nativeInstance, showCommand);
+    return m_window.Create("QuakeRay Editor " QR_SDK_VERSION, 1280, 720, m_nativeInstance, showCommand);
 }
 
 bool EditorApp::CreateRenderer()
@@ -977,8 +977,21 @@ void MountDirectoryIfNew(EditorAssetSource &assets, const std::filesystem::path 
     MountEditorGameDirectory(assets, dir.string());
 }
 
+bool IsDefaultEditorScenePath(const std::string &scenePath)
+{
+    if (scenePath.empty())
+    {
+        return true;
+    }
+
+    const std::string filename =
+        LowercaseName(std::filesystem::path(scenePath).filename().string());
+    return filename == "editor_scene.obj";
+}
+
 void InitBrowserDirectory(std::string &dir, char *input, size_t inputSize,
-                          const std::string &scenePath, const std::string &gamePath)
+                          const std::string &scenePath, const std::string &gamePath,
+                          const std::string &defaultGameDir)
 {
     std::error_code ec;
 
@@ -988,7 +1001,7 @@ void InitBrowserDirectory(std::string &dir, char *input, size_t inputSize,
         return;
     }
 
-    if (!scenePath.empty())
+    if (!IsDefaultEditorScenePath(scenePath))
     {
         const std::filesystem::path p = std::filesystem::path(scenePath).parent_path();
 
@@ -1001,6 +1014,11 @@ void InitBrowserDirectory(std::string &dir, char *input, size_t inputSize,
     if (dir.empty() && !gamePath.empty() && std::filesystem::is_directory(gamePath, ec))
     {
         dir = std::filesystem::absolute(gamePath, ec).lexically_normal().string();
+    }
+
+    if (dir.empty() && !defaultGameDir.empty() && std::filesystem::is_directory(defaultGameDir, ec))
+    {
+        dir = std::filesystem::absolute(defaultGameDir, ec).lexically_normal().string();
     }
 
     if (dir.empty())
@@ -1619,9 +1637,11 @@ bool HasPreviewMaterialEmission(const EditorMaterialBakes &previewBakes,
 
 void ClearPreviewEmissionIfUnmasked(const EditorMaterialBakes &previewBakes,
                                     const EditorSceneRuntime &runtime,
+                                    const EditorMaterialParams &params,
                                     QrGeometryUploadInfo &upload)
 {
-    if (!HasPreviewMaterialEmission(previewBakes, runtime,
+    if (!HasEditorUniformFullTextureEmissive(params) &&
+        !HasPreviewMaterialEmission(previewBakes, runtime,
                                     upload.geomMaterial.layerMaterials[0]))
     {
         upload.defaultEmission = 0.0f;
@@ -1653,7 +1673,8 @@ void UploadPreviewTracedSection(const PreviewSectionUploadContext &ctx,
                         sec.alphaTested ? QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED
                                         : QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
                         upload);
-    if (ctx.hasMaterialEmission != nullptr &&
+    if (!HasEditorUniformFullTextureEmissive(state.params) &&
+        ctx.hasMaterialEmission != nullptr &&
         !(*ctx.hasMaterialEmission)(upload.geomMaterial.layerMaterials[0]))
     {
         upload.defaultEmission = 0.0f;
@@ -1993,7 +2014,7 @@ void EditorApp::UploadPreviewModel(float timeSeconds)
         m_previewModel.holey ? QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED
                              : QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE;
     ApplyEditorMaterial(params, passThrough, upload);
-    ClearPreviewEmissionIfUnmasked(m_previewMaterialBakes, m_runtime, upload);
+    ClearPreviewEmissionIfUnmasked(m_previewMaterialBakes, m_runtime, params, upload);
     ApplyPreviewPoseTransform(rotation, scale, worldCenter, upload);
 
     EditorMetersGeometry(upload, meterVertices);
@@ -2097,6 +2118,13 @@ void EditorApp::RefreshDiscoveredMods()
         const std::filesystem::path modRoot =
             std::filesystem::path(m_gamePath).lexically_normal().parent_path();
         CollectModsInRoot(modRoot, m_discoveredMods);
+    }
+
+    if (!m_defaultGameDir.empty())
+    {
+        const std::filesystem::path defaultPath(m_defaultGameDir);
+        CollectModsInRoot(defaultPath, m_discoveredMods);
+        CollectModsInRoot(defaultPath.parent_path(), m_discoveredMods);
     }
 
     if (!m_modBrowserDir.empty())
@@ -2444,7 +2472,7 @@ void EditorApp::OpenLevelBrowserDialog()
     m_openLevelDialog = true;
     m_openModDialog = false;
     InitBrowserDirectory(m_fileBrowserDir, m_fileBrowserPathInput, sizeof(m_fileBrowserPathInput),
-                         m_scenePath, m_gamePath);
+                         m_scenePath, m_gamePath, m_defaultGameDir);
     m_openLevelTab = m_mapCatalog.empty() ? 1 : 0;
 
     if (m_looking)
@@ -2461,7 +2489,7 @@ void EditorApp::OpenModBrowserDialog()
     m_openLevelDialog = false;
     m_selectedModSubdir.clear();
     InitBrowserDirectory(m_modBrowserDir, m_modBrowserPathInput, sizeof(m_modBrowserPathInput),
-                         m_scenePath, m_gamePath);
+                         m_scenePath, m_gamePath, m_defaultGameDir);
 
     if (!m_gamePath.empty())
     {
@@ -3565,7 +3593,7 @@ bool EditorApp::TryBeginModeViewportManipulator(bool additive)
     }
     if (m_editorMode == EditorMode::Light)
     {
-        if (m_lightTab == 4)
+        if (IsEditorLightLocalGiTab(m_lightTab))
         {
             if (BeginLocalVolumeGizmoDrag(m_ui.MouseX(), m_ui.MouseY()))
             {
@@ -3591,7 +3619,7 @@ void EditorApp::HandleViewportLeftPress(const EditorEvent &event)
         return;
     }
 
-    if (m_editorMode == EditorMode::Light && m_lightTab == 4)
+    if (m_editorMode == EditorMode::Light && IsEditorLightLocalGiTab(m_lightTab))
     {
         return;
     }
@@ -5133,7 +5161,7 @@ void EditorApp::PasteCopiedLights()
     m_selectedLights.clear();
     m_selectedCustomLights = std::move(newIndices);
     m_selectedCustomLight = m_selectedCustomLights.back();
-    m_lightTab = 1;
+    m_lightTab = static_cast<int32_t>(EditorLightTab::Custom);
 
     const EditorLight &last = m_customLights[size_t(m_selectedCustomLight)];
     m_hasPickPoint = true;
@@ -5457,15 +5485,15 @@ void EditorApp::CommitMarqueeSelection()
 
     if (m_selectedLights.empty() && !m_selectedCustomLights.empty())
     {
-        m_lightTab = 1;
+        m_lightTab = static_cast<int32_t>(EditorLightTab::Custom);
     }
     else if (!m_selectedLights.empty() && m_selectedCustomLights.empty())
     {
-        m_lightTab = 0;
+        m_lightTab = static_cast<int32_t>(EditorLightTab::Entity);
     }
-    else if (m_lightTab == 2)
+    else if (!IsEditorLightSelectionTab(m_lightTab))
     {
-        m_lightTab = 0;
+        m_lightTab = static_cast<int32_t>(EditorLightTab::Entity);
     }
 
     if (const EditorLight *first = SelectedLight())
@@ -5610,7 +5638,7 @@ bool EditorApp::DispatchModeSpecificHover()
         }
         return true;
     }
-    if (m_editorMode == EditorMode::Light && m_lightTab == 4)
+    if (m_editorMode == EditorMode::Light && IsEditorLightLocalGiTab(m_lightTab))
     {
         UpdateLocalVolumesHover();
         return true;
@@ -7002,7 +7030,7 @@ void EditorApp::DrawPanel(float deltaSeconds)
 
     // Tabs keep every group reachable: the panel is a fixed height now that there are
     // more sections than fit on a 720p screen at once.
-    if (ImGui::Begin("QuakeRay Editor", &m_showPanel,
+    if (ImGui::Begin("QuakeRay Editor " QR_SDK_VERSION "###QuakeRay Editor", &m_showPanel,
                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                          ImGuiWindowFlags_NoCollapse))
     {
@@ -7747,6 +7775,13 @@ void EditorApp::DrawGlobalSettings()
     ImGui::EndChild();
 }
 
+static bool EditorMaterialHasAuthoredLightSettings(const EditorMaterialParams &material)
+{
+    return material.luma &&
+           (material.hasLightColor || material.lightBrightness != 1.0f ||
+            material.lightStyles || material.lightFocus > 0.0f || material.lightProjector);
+}
+
 void EditorApp::DrawMaterials()
 {
     ImGui::Separator();
@@ -8013,8 +8048,7 @@ void EditorApp::DrawMaterials()
             // from the geometry of the surface itself. Shown, not edited: a slider here would
             // write the file but change nothing on screen, and "Regenerate from map" is what
             // fills the values in.
-            if (material.hasLightColor || material.lightBrightness != 1.0f || material.lightStyles ||
-                material.lightFocus > 0.0f || material.lightProjector)
+            if (EditorMaterialHasAuthoredLightSettings(material))
             {
                 char cast[160];
 
@@ -9832,18 +9866,6 @@ void CollectPostEffectConfigEntries(const EditorRenderSettings &s, ConfigEntryLi
         { "rt_sharpen_strength", s.sharpenStrength },
         { "rt_local_exposure", s.localExposure },
         { "rt_chromatic_aberration", s.chromaticAberration },
-        { "rt_lens_flare_intensity", s.lensFlareIntensity },
-        { "rt_lens_flare_threshold", s.lensFlareThreshold },
-        { "rt_lens_flare_knee", s.lensFlareKnee },
-        { "rt_lens_flare_center_exclusion", s.lensFlareCenterExclusion },
-        { "rt_lens_flare_edge_fade", s.lensFlareEdgeFade },
-        { "rt_lens_flare_ghost_dispersal", s.lensFlareGhostDispersal },
-        { "rt_lens_flare_arc_intensity", s.lensFlareArcIntensity },
-        { "rt_lens_flare_arc_radius", s.lensFlareArcRadius },
-        { "rt_lens_flare_arc_width", s.lensFlareArcWidth },
-        { "rt_lens_flare_veiling", s.lensFlareVeiling },
-        { "rt_lens_flare_chromatic", s.lensFlareChromatic },
-        { "rt_lens_flare_anamorphic", s.lensFlareAnamorphic },
         { "rt_distortion_heathaze", s.heatHazeScale },
         { "rt_distortion_shockwave", s.shockwaveScale },
         { "rt_distortion_vortex", s.vortexScale },
@@ -9868,9 +9890,6 @@ void CollectPostEffectConfigEntries(const EditorRenderSettings &s, ConfigEntryLi
                FormatConfigFloat(v[2]);
     };
     out.emplace_back("rt_bloom_quality", std::to_string(s.bloomQuality));
-    out.emplace_back("rt_lens_flare", s.lensFlareEnabled ? "1" : "0");
-    out.emplace_back("rt_lens_flare_ghost_count", std::to_string(s.lensFlareGhostCount));
-    out.emplace_back("rt_lens_flare_quality", std::to_string(s.lensFlareQuality));
     out.emplace_back("rt_distortion", s.distortionEnabled ? "1" : "0");
     out.emplace_back("rt_motionblur", s.motionBlurEnabled ? "1" : "0");
     out.emplace_back("rt_motionblur_samples", std::to_string(s.motionBlurSamples));
@@ -10238,6 +10257,8 @@ bool EditorApp::SaveMaterialsSession()
             entry.params = params;
             entry.clearDefaultEmissive =
                 !sceneDefaults.emissiveTexture.empty() && params.emissiveTexture.empty();
+            entry.clearDefaultEmissiveEnabled =
+                sceneDefaults.emissiveEnabled && !params.emissiveEnabled;
             entry.clearDefaultMirror = sceneDefaults.mirror && !params.mirror;
             entries.push_back(std::move(entry));
         }
@@ -11542,7 +11563,7 @@ void EditorApp::GenerateOrRestoreLightForAliasInstance(uint32_t aliasInstanceId,
         if (switchToLightMode)
         {
             m_editorMode = EditorMode::Light;
-            m_lightTab = 0;
+            m_lightTab = static_cast<int32_t>(EditorLightTab::Entity);
         }
     }
 
@@ -12261,6 +12282,7 @@ int EditorApp::Run(const std::vector<std::string> &args, int showCommand)
     m_blueNoisePath =
         config.hasBlueNoise ? config.blueNoisePath : ResolveDefaultAssetPath(config.blueNoisePath);
     m_waterNormalPath = ResolveDefaultAssetPath("textures/WaterNormal_n.png");
+    m_defaultGameDir = FindEditorDefaultGameDirectory();
     m_gamePath = config.gamePath;
     m_initialGamePath = config.gamePath;
     m_gameExecutableOverride = config.gameExecutable;

@@ -6,7 +6,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(qray_renderer VERSION 0.84.0 LANGUAGES C CXX)
+    project(qray_renderer VERSION 0.90.0 LANGUAGES C CXX)
     set(QR_RENDERER_STANDALONE ON)
 else()
     set(QR_RENDERER_STANDALONE OFF)
@@ -126,12 +126,12 @@ set(renderer_SOURCES
     Source/RHI/RhiBloomPass.cpp
     Source/RHI/RhiCloudsPass.cpp
     Source/RHI/RhiCloudShadowBinding.cpp
+    Source/RHI/RhiCommandRecorder.cpp
     Source/RHI/RhiDecalPass.cpp
     Source/RHI/RhiDescriptors.cpp
     Source/RHI/RhiDistortionPass.cpp
     Source/RHI/RhiFrameContext.cpp
     Source/RHI/RhiFsrPass.cpp
-    Source/RHI/RhiLensFlarePass.cpp
     Source/RHI/RhiMotionBlurPass.cpp
     Source/RHI/RhiPipeline.cpp
     Source/RHI/RhiPostEffectPass.cpp
@@ -314,6 +314,7 @@ if(QR_BUILD_TESTS)
     target_compile_features(qray_ffx_loader_tests PRIVATE cxx_std_20)
     target_include_directories(qray_ffx_loader_tests SYSTEM PRIVATE ${QR_FFX_INCLUDE_DIRS})
     target_include_directories(qray_ffx_loader_tests PRIVATE Include Source ${Vulkan_INCLUDE_DIRS})
+    target_link_libraries(qray_ffx_loader_tests PRIVATE Vulkan::Vulkan)
     add_test(NAME qray_ffx_loader_tests COMMAND qray_ffx_loader_tests)
     set_tests_properties(qray_ffx_loader_tests PROPERTIES TIMEOUT 30)
 
@@ -471,6 +472,33 @@ if(QR_BUILD_TESTS)
     target_include_directories(qray_restir_gi_reservoir_tests PRIVATE Include Source)
     add_test(NAME qray_restir_gi_reservoir_tests COMMAND qray_restir_gi_reservoir_tests)
     set_tests_properties(qray_restir_gi_reservoir_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(qray_parallel_cmd_recorder_tests
+        Tests/ParallelCommandRecorderTests.cpp
+        Source/RHI/RhiCommandRecorder.cpp)
+    target_compile_features(qray_parallel_cmd_recorder_tests PRIVATE cxx_std_20)
+    target_include_directories(qray_parallel_cmd_recorder_tests PRIVATE Include Source Source/RHI)
+    find_package(Threads REQUIRED)
+    target_link_libraries(qray_parallel_cmd_recorder_tests PRIVATE Threads::Threads)
+    add_test(NAME qray_parallel_cmd_recorder_tests COMMAND qray_parallel_cmd_recorder_tests)
+    set_tests_properties(qray_parallel_cmd_recorder_tests PROPERTIES TIMEOUT 60)
+
+    add_executable(qray_parallel_hardening_cpu_tests
+        Tests/ParallelHardeningCpuTests.cpp
+        Source/UserFunction.cpp
+        Source/RHI/RhiCommandRecorder.cpp
+        Source/QrException.cpp)
+    target_compile_features(qray_parallel_hardening_cpu_tests PRIVATE cxx_std_20)
+    target_include_directories(qray_parallel_hardening_cpu_tests PRIVATE Include Source Source/RHI)
+    if(WIN32)
+        target_compile_definitions(qray_parallel_hardening_cpu_tests PRIVATE QR_STATIC QR_USE_SURFACE_WIN32 UNICODE _UNICODE)
+    else()
+        target_compile_definitions(qray_parallel_hardening_cpu_tests PRIVATE QR_STATIC QR_USE_SURFACE_XLIB)
+    endif()
+    find_package(Threads REQUIRED)
+    target_link_libraries(qray_parallel_hardening_cpu_tests PRIVATE Threads::Threads)
+    add_test(NAME qray_parallel_hardening_cpu_tests COMMAND qray_parallel_hardening_cpu_tests)
+    set_tests_properties(qray_parallel_hardening_cpu_tests PROPERTIES TIMEOUT 60)
 
     add_executable(qray_transparency_froxel_tests Tests/TransparencyFroxelTests.cpp
         Source/TransparencyFroxelVolume.cpp)
@@ -1016,7 +1044,7 @@ if(QR_BUILD_TESTS)
         endif()
     endif()
     add_test(NAME qray_gpu_particles_smoke COMMAND qray_gpu_particles_smoke
-        "${CMAKE_CURRENT_SOURCE_DIR}/Build")
+        "${CMAKE_CURRENT_SOURCE_DIR}/Build" "${QR_TEST_TEXTURE_DIR}")
     set_tests_properties(qray_gpu_particles_smoke PROPERTIES TIMEOUT 180
         ENVIRONMENT "VK_LOADER_LAYERS_DISABLE=~implicit~" LABELS gpu)
 
@@ -1153,6 +1181,58 @@ if(QR_BUILD_TESTS)
     add_test(NAME qray_water_caustics_gpu_smoke COMMAND qray_water_caustics_gpu_smoke
         "${CMAKE_CURRENT_SOURCE_DIR}/Build")
     set_tests_properties(qray_water_caustics_gpu_smoke PROPERTIES TIMEOUT 180
+        ENVIRONMENT "VK_LOADER_LAYERS_DISABLE=~implicit~" LABELS gpu)
+
+    add_executable(qray_parallel_cmd_recording_gpu Tests/ParallelCommandRecordingGpu.cpp)
+    target_compile_features(qray_parallel_cmd_recording_gpu PRIVATE cxx_std_20)
+    target_include_directories(qray_parallel_cmd_recording_gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} Include Source)
+    if(WIN32)
+        target_compile_definitions(qray_parallel_cmd_recording_gpu PRIVATE QR_STATIC QR_USE_SURFACE_WIN32 UNICODE _UNICODE)
+        target_link_libraries(qray_parallel_cmd_recording_gpu PRIVATE renderer nvrhi_vk nvrhi user32)
+        add_custom_command(TARGET qray_parallel_cmd_recording_gpu POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${QR_FFX_VK_RUNTIME_DLL}"
+                "$<TARGET_FILE_DIR:qray_parallel_cmd_recording_gpu>/amd_fidelityfx_vk.dll"
+            VERBATIM)
+    else()
+        find_package(X11 REQUIRED)
+        target_compile_definitions(qray_parallel_cmd_recording_gpu PRIVATE QR_STATIC QR_USE_SURFACE_XLIB)
+        target_link_libraries(qray_parallel_cmd_recording_gpu PRIVATE renderer nvrhi_vk nvrhi X11::X11)
+        add_custom_command(TARGET qray_parallel_cmd_recording_gpu POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${QR_FFX_VK_SO}"
+                "$<TARGET_FILE_DIR:qray_parallel_cmd_recording_gpu>/libamd_fidelityfx_vk.so"
+            VERBATIM)
+    endif()
+    add_test(NAME qray_parallel_cmd_recording_gpu COMMAND qray_parallel_cmd_recording_gpu
+        "${CMAKE_CURRENT_SOURCE_DIR}/Build")
+    set_tests_properties(qray_parallel_cmd_recording_gpu PROPERTIES TIMEOUT 180
+        ENVIRONMENT "VK_LOADER_LAYERS_DISABLE=~implicit~" LABELS gpu)
+
+    add_executable(qray_parallel_stress_chaos_gpu Tests/ParallelStressChaosGpu.cpp)
+    target_compile_features(qray_parallel_stress_chaos_gpu PRIVATE cxx_std_20)
+    target_include_directories(qray_parallel_stress_chaos_gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} Include Source)
+    if(WIN32)
+        target_compile_definitions(qray_parallel_stress_chaos_gpu PRIVATE QR_STATIC QR_USE_SURFACE_WIN32 UNICODE _UNICODE)
+        target_link_libraries(qray_parallel_stress_chaos_gpu PRIVATE renderer nvrhi_vk nvrhi user32)
+        add_custom_command(TARGET qray_parallel_stress_chaos_gpu POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${QR_FFX_VK_RUNTIME_DLL}"
+                "$<TARGET_FILE_DIR:qray_parallel_stress_chaos_gpu>/amd_fidelityfx_vk.dll"
+            VERBATIM)
+    else()
+        find_package(X11 REQUIRED)
+        target_compile_definitions(qray_parallel_stress_chaos_gpu PRIVATE QR_STATIC QR_USE_SURFACE_XLIB)
+        target_link_libraries(qray_parallel_stress_chaos_gpu PRIVATE renderer nvrhi_vk nvrhi X11::X11)
+        add_custom_command(TARGET qray_parallel_stress_chaos_gpu POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${QR_FFX_VK_SO}"
+                "$<TARGET_FILE_DIR:qray_parallel_stress_chaos_gpu>/libamd_fidelityfx_vk.so"
+            VERBATIM)
+    endif()
+    add_test(NAME qray_parallel_stress_chaos_gpu COMMAND qray_parallel_stress_chaos_gpu
+        "${CMAKE_CURRENT_SOURCE_DIR}/Build" --scenario all --mode both)
+    set_tests_properties(qray_parallel_stress_chaos_gpu PROPERTIES TIMEOUT 300
         ENVIRONMENT "VK_LOADER_LAYERS_DISABLE=~implicit~" LABELS gpu)
 
     set(QR_SHADOW_MAP_SPV "${QR_PROBE_DIR}/ShadowMap.vert.spv")
@@ -1481,7 +1561,7 @@ endif()
 include(CMakePackageConfigHelpers)
 
 set(QRAY_RENDERER_CONFIG_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/qray_renderer")
-set(QRAY_RENDERER_VERSION "0.84.0")
+set(QRAY_RENDERER_VERSION "0.90.0")
 
 if(TARGET qray_dismember)
     install(TARGETS qray_dismember
