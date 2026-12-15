@@ -12612,6 +12612,174 @@ bool TestLightEditorTabsAndScopedReset()
            VerifyLightTabBarLayoutAtResolution(3840.0f, 2160.0f);
 }
 
+bool VerifyMenuBarFpsCounterBehavior()
+{
+    EditorFpsCounter counter;
+    if (!Check(!counter.hasSample && counter.FormatMenuBarText() == "FPS: -- (--.- ms)",
+               "initial FPS counter format mismatch"))
+    {
+        return false;
+    }
+
+    const double invalidSamples[] = {
+        0.0,
+        -0.01,
+        std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::infinity(),
+        2.0,
+    };
+    for (double dt : invalidSamples)
+    {
+        counter.Sample(dt);
+    }
+    if (!Check(!counter.hasSample && counter.FormatMenuBarText() == "FPS: -- (--.- ms)",
+               "invalid or stall delta should not populate initial FPS sample"))
+    {
+        return false;
+    }
+
+    counter.Sample(1.0 / 60.0);
+    if (!Check(counter.hasSample && Near(counter.fps, 60.0f, 0.25f) &&
+                   Near(counter.frameTimeMs, 16.67f, 0.1f) &&
+                   counter.FormatMenuBarText() == "FPS: 60 (16.7 ms)",
+               "first valid FPS sample did not populate immediate 60 FPS readout"))
+    {
+        return false;
+    }
+
+    for (int i = 0; i < 64; ++i)
+    {
+        counter.Sample(1.0 / 120.0);
+    }
+    if (!Check(Near(counter.fps, 120.0f, 1.5f) && Near(counter.frameTimeMs, 8.33f, 0.15f) &&
+                   counter.FormatMenuBarText() == "FPS: 120 (8.3 ms)",
+               "rolling 0.25 s window did not converge to 120 FPS"))
+    {
+        return false;
+    }
+
+    counter.Sample(0.5);
+    counter.Sample(0.5);
+    if (!Check(Near(counter.fps, 2.0f, 0.05f) && Near(counter.frameTimeMs, 500.0f, 1.0f) &&
+                   counter.FormatMenuBarText() == "FPS: 2 (500.0 ms)",
+               "slow 2 FPS frames were clamped or misreported"))
+    {
+        return false;
+    }
+
+    counter.Sample(2.5);
+    if (!Check(Near(counter.fps, 2.0f, 0.05f), "2.5 s hitch altered previous rolling FPS"))
+    {
+        return false;
+    }
+
+    counter.Reset();
+    return Check(!counter.hasSample && counter.FormatMenuBarText() == "FPS: -- (--.- ms)",
+                 "FPS counter Reset() did not clear state");
+}
+
+bool VerifyFixedMenuBarLayoutAtWidth(float displayW, float displayH, const char *statusText,
+                                      bool requireStatus)
+{
+    static constexpr float kFpsSamples[] = { 9.0f, 60.0f, 144.0f, 999.0f };
+    static constexpr const char *kMenus[] = { "File", "Edit", "Mode", "View" };
+
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(displayW, displayH);
+    EditorGuiApplyStyle(displayW, displayH);
+
+    EditorMenuBarStatusLayout baseLayout;
+    bool hasBase = false;
+    for (float fpsVal : kFpsSamples)
+    {
+        EditorFpsCounter counter;
+        counter.fps = fpsVal;
+        counter.frameTimeMs = 1000.0f / fpsVal;
+        counter.hasSample = true;
+
+        ImGui::NewFrame();
+        EditorMenuBarStatusLayout layout;
+        bool barOpen = false;
+        if (ImGui::BeginMainMenuBar())
+        {
+            barOpen = true;
+            for (const char *menuLabel : kMenus)
+            {
+                if (ImGui::BeginMenu(menuLabel))
+                {
+                    ImGui::EndMenu();
+                }
+            }
+            layout = EditorGuiDrawMenuBarStatus(statusText, false, counter);
+            ImGui::EndMainMenuBar();
+        }
+        ImGui::Render();
+
+        if (!Check(barOpen, "failed to open main menu bar in test"))
+        {
+            return false;
+        }
+        const bool boundsOk = layout.fpsX >= 0.0f && layout.fpsX + layout.fpsWidth <= displayW + 0.5f &&
+                              (!requireStatus || layout.drewStatus) &&
+                              (!layout.drewStatus || layout.statusX + layout.statusWidth <= layout.fpsX + 0.5f);
+        if (!Check(boundsOk, "menu bar FPS or status rect overflowed or collided"))
+        {
+            return false;
+        }
+        if (!hasBase)
+        {
+            baseLayout = layout;
+            hasBase = true;
+        }
+        else if (!Check(Near(layout.fpsX, baseLayout.fpsX, 0.01f) &&
+                            layout.drewStatus == baseLayout.drewStatus &&
+                            (!layout.drewStatus || Near(layout.statusX, baseLayout.statusX, 0.01f)),
+                        "menu bar FPS or status shifted horizontally when FPS digits changed"))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool TestEditorMenuBarFpsCounterAndFixedLayout()
+{
+    if (!VerifyMenuBarFpsCounterBehavior())
+    {
+        return false;
+    }
+
+    IMGUI_CHECKVERSION();
+    ImGuiTestContextGuard ctxGuard(ImGui::CreateContext());
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DeltaTime = 1.0f / 60.0f;
+
+    unsigned char *pixels = nullptr;
+    int texW = 0;
+    int texH = 0;
+    io.Fonts->AddFontDefault();
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &texW, &texH);
+    io.Fonts->SetTexID(ImTextureID(uintptr_t(1)));
+
+    static constexpr float kResolutions[][2] = {
+        { 1280.0f, 720.0f },
+        { 2560.0f, 1440.0f },
+        { 3840.0f, 2160.0f },
+    };
+    for (const auto &res : kResolutions)
+    {
+        if (!VerifyFixedMenuBarLayoutAtWidth(res[0], res[1], "Mod: id1  |  Level: e1m1 [SP]", true))
+        {
+            return false;
+        }
+    }
+
+    return VerifyFixedMenuBarLayoutAtWidth(
+        520.0f, 480.0f, "Mod: very_long_mod_directory_name  |  Level: maps/e1m1_custom_name [SP]  [Unsaved]",
+        false);
+}
+
 } // namespace
 
 int main()
@@ -12697,6 +12865,7 @@ int main()
         TestSteamDiscoveryAndBrowserLabels,
         TestFormatEditorSwitchModLabels,
         TestLightEditorTabsAndScopedReset,
+        TestEditorMenuBarFpsCounterAndFixedLayout,
     };
 
     for (TestFn test : kTests)
