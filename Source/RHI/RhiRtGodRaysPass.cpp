@@ -1905,30 +1905,12 @@ bool RhiRtGodRaysPass::RenderInput(const RenderInputs &inputs)
     return RecordActiveRenderInput(inputs, *pTarget, sunGodRaysActive, volumeShaftsActive);
 }
 
-void RhiRtGodRaysPass::RenderReflections(nvrhi::ICommandList *pCommandList,
-                                         uint32_t frameIndex,
-                                         const Framebuffers *pFramebuffers,
-                                         uint32_t width,
-                                         uint32_t height,
-                                         nvrhi::IBuffer *pUniformBuffer,
-                                         const Params &params)
+bool RhiRtGodRaysPass::ConsumePendingReflections(uint32_t frameIndex,
+                                                 bool &outRunSunRefl,
+                                                 bool &outRunVolumeShafts)
 {
-    if (!created || pCommandList == nullptr || frameIndex >= MAX_FRAMES_IN_FLIGHT)
-    {
-        return;
-    }
-
-    if (width == 0 || height == 0)
-    {
-        return;
-    }
-
-    // The hand-off of RenderInput: only a frame whose input call returned true has the params
-    // buffer written and the primary march recorded, and only there must the accumulation follow. A
-    // call outside that window would read a stale (or unwritten) params buffer and upscale a
-    // half-resolution image nothing wrote this frame, so it is a host-side ordering mistake and is
-    // skipped with one warning. Consuming the flag also makes a repeated call a no-op.
-    if (!targets[frameIndex].reflectionsPending)
+    Target &slotTarget = targets[frameIndex];
+    if (!slotTarget.reflectionsPending)
     {
         if (!warnedReflectionsWithoutInput)
         {
@@ -1936,33 +1918,26 @@ void RhiRtGodRaysPass::RenderReflections(nvrhi::ICommandList *pCommandList,
             LogMessage(print, "Warning: RHI: the god-rays reflections call got no matching input call, "
                               "the call is skipped");
         }
-        return;
-    }
-    const bool runSunRefl = targets[frameIndex].sunReflectionsPending;
-    const bool runVolumeShafts = targets[frameIndex].volumeShaftsPending;
-    targets[frameIndex].reflectionsPending = false;
-    targets[frameIndex].sunReflectionsPending = false;
-    targets[frameIndex].volumeShaftsPending = false;
-
-    // The static sets and the frame's sets the input call prepared. Re-running the preparation is
-    // idempotent and keeps this entry point's own validation, so a shadow map, a blue-noise texture
-    // or a framebuffer image the host replaced between the two calls cannot be bound stale.
-    if (!PrepareShadowSet() || !PrepareBlueNoiseSet(pCommandList))
-    {
-        return;
+        return false;
     }
 
-    Target *pTarget = PrepareFrame(frameIndex, pFramebuffers, width, height, pUniformBuffer);
-    if (pTarget == nullptr || !EnsureOccluderDependentSets(frameIndex, pCommandList))
-    {
-        return;
-    }
+    outRunSunRefl = slotTarget.sunReflectionsPending;
+    outRunVolumeShafts = slotTarget.volumeShaftsPending;
+    slotTarget.reflectionsPending = false;
+    slotTarget.sunReflectionsPending = false;
+    slotTarget.volumeShaftsPending = false;
+    return true;
+}
 
-    Target &target = *pTarget;
-    if (runVolumeShafts && !PrepareLightShaftVolumeSet(target, frameIndex, pCommandList))
-    {
-        return;
-    }
+void RhiRtGodRaysPass::RecordReflectionDispatches(nvrhi::ICommandList *pCommandList,
+                                                  uint32_t frameIndex,
+                                                  const Target &target,
+                                                  bool runSunRefl,
+                                                  bool runVolumeShafts,
+                                                  uint32_t godRaysEnabled)
+{
+    const uint32_t width = target.width;
+    const uint32_t height = target.height;
 
     AnnounceFrameImages(pCommandList, target);
 
@@ -1978,7 +1953,7 @@ void RhiRtGodRaysPass::RenderReflections(nvrhi::ICommandList *pCommandList,
     // reflect/refract pass in between does not touch image 63 - and documents the write -> read
     // ordering of the accumulation (the backend also re-requires the UAV-binding set on every state
     // set, vulkan-state-tracking.cpp:111).
-    if (runSunRefl && params.godRaysEnabled != 0)
+    if (runSunRefl && godRaysEnabled != 0)
     {
         RequireImageUnorderedAccess(pCommandList, target, IMAGE_GOD_RAYS);
 
@@ -2014,6 +1989,60 @@ void RhiRtGodRaysPass::RenderReflections(nvrhi::ICommandList *pCommandList,
     {
         RequireImageUnorderedAccess(pCommandList, target, GOD_RAYS_RESTORE_IMAGES[i]);
     }
+}
+
+void RhiRtGodRaysPass::RenderReflections(nvrhi::ICommandList *pCommandList,
+                                         uint32_t frameIndex,
+                                         const Framebuffers *pFramebuffers,
+                                         uint32_t width,
+                                         uint32_t height,
+                                         nvrhi::IBuffer *pUniformBuffer,
+                                         const Params &params)
+{
+    if (!created || pCommandList == nullptr || frameIndex >= MAX_FRAMES_IN_FLIGHT)
+    {
+        return;
+    }
+
+    if (width == 0 || height == 0)
+    {
+        return;
+    }
+
+    // The hand-off of RenderInput: only a frame whose input call returned true has the params
+    // buffer written and the primary march recorded, and only there must the accumulation follow. A
+    // call outside that window would read a stale (or unwritten) params buffer and upscale a
+    // half-resolution image nothing wrote this frame, so it is a host-side ordering mistake and is
+    // skipped with one warning. Consuming the flag also makes a repeated call a no-op.
+    bool runSunRefl = false;
+    bool runVolumeShafts = false;
+    if (!ConsumePendingReflections(frameIndex, runSunRefl, runVolumeShafts))
+    {
+        return;
+    }
+
+    // The static sets and the frame's sets the input call prepared. Re-running the preparation is
+    // idempotent and keeps this entry point's own validation, so a shadow map, a blue-noise texture
+    // or a framebuffer image the host replaced between the two calls cannot be bound stale.
+    if (!PrepareShadowSet() || !PrepareBlueNoiseSet(pCommandList))
+    {
+        return;
+    }
+
+    Target *pTarget = PrepareFrame(frameIndex, pFramebuffers, width, height, pUniformBuffer);
+    if (pTarget == nullptr || !EnsureOccluderDependentSets(frameIndex, pCommandList))
+    {
+        return;
+    }
+
+    Target &target = *pTarget;
+    if (runVolumeShafts && !PrepareLightShaftVolumeSet(target, frameIndex, pCommandList))
+    {
+        return;
+    }
+
+    RecordReflectionDispatches(
+        pCommandList, frameIndex, target, runSunRefl, runVolumeShafts, params.godRaysEnabled);
 }
 
 void RhiRtGodRaysPass::ReleaseTargets()

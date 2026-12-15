@@ -2839,6 +2839,19 @@ public:
         return finalTex.Get();
     }
 
+    struct UniformRunSpec
+    {
+        uint32_t tonemapType;
+        const std::vector<float> &bloomInputRgba;
+        const std::vector<float> &bloomResultRgba;
+        const PrepareFinalPush &push;
+        const ShTonemapping &tmOverride;
+        const ShGlobalUniform &guOverride;
+        const std::vector<float> &depths;
+        const std::vector<float> &surfPos;
+        const std::vector<float> &q2ViewDepths;
+    };
+
     std::vector<float> Run(uint32_t tonemapType,
                            const std::vector<float> &bloomInputRgba,
                            const std::vector<float> &bloomResultRgba,
@@ -2857,33 +2870,25 @@ public:
         gu.rayLength = 100.0f;
         gu.volumeEnableType = 0;
 
-        return RunWithUniform(
-            tonemapType, bloomInputRgba, bloomResultRgba, push, tmOverride, gu, depths, surfPos, q2ViewDepths);
+        return RunWithUniform({
+            tonemapType, bloomInputRgba, bloomResultRgba, push, tmOverride, gu, depths, surfPos, q2ViewDepths});
     }
 
-    std::vector<float> RunWithUniform(uint32_t tonemapType,
-                                      const std::vector<float> &bloomInputRgba,
-                                      const std::vector<float> &bloomResultRgba,
-                                      const PrepareFinalPush &push,
-                                      const ShTonemapping &tmOverride,
-                                      const ShGlobalUniform &guOverride,
-                                      const std::vector<float> &depths,
-                                      const std::vector<float> &surfPos,
-                                      const std::vector<float> &q2ViewDepths)
+    std::vector<float> RunWithUniform(const UniformRunSpec &spec)
     {
-        const auto packedIn = PackRGBA16F(bloomInputRgba);
+        const auto packedIn = PackRGBA16F(spec.bloomInputRgba);
 
-        ShTonemapping tm = tmOverride;
-        tm.tonemapType = tonemapType;
+        ShTonemapping tm = spec.tmOverride;
+        tm.tonemapType = spec.tonemapType;
 
         auto cmd = device->createCommandList();
         cmd->open();
         cmd->writeTexture(bloomInputTex, 0, 0, packedIn.data(), size_t(W) * 4u * sizeof(uint16_t));
-        cmd->writeTexture(bloomTex, 0, 0, bloomResultRgba.data(), size_t(W) * sizeof(float) * 4u);
-        cmd->writeTexture(depthWorldTex, 0, 0, depths.data(), size_t(W) * sizeof(float));
-        cmd->writeTexture(surfPosTex, 0, 0, surfPos.data(), size_t(W) * sizeof(float) * 4u);
-        cmd->writeTexture(q2ViewDepthTex, 0, 0, q2ViewDepths.data(), size_t(W) * sizeof(float));
-        cmd->writeBuffer(guBuf, &guOverride, sizeof(guOverride));
+        cmd->writeTexture(bloomTex, 0, 0, spec.bloomResultRgba.data(), size_t(W) * sizeof(float) * 4u);
+        cmd->writeTexture(depthWorldTex, 0, 0, spec.depths.data(), size_t(W) * sizeof(float));
+        cmd->writeTexture(surfPosTex, 0, 0, spec.surfPos.data(), size_t(W) * sizeof(float) * 4u);
+        cmd->writeTexture(q2ViewDepthTex, 0, 0, spec.q2ViewDepths.data(), size_t(W) * sizeof(float));
+        cmd->writeBuffer(guBuf, &spec.guOverride, sizeof(spec.guOverride));
         cmd->writeBuffer(tmBuf, &tm, sizeof(tm));
 
         nvrhi::ComputeState state;
@@ -2891,7 +2896,7 @@ public:
         state.addBindingSet(fbSet).addBindingSet(guSet).addBindingSet(tmSet)
             .addBindingSet(emptySet).addBindingSet(volSet);
         cmd->setComputeState(state);
-        cmd->setPushConstants(&push, sizeof(push));
+        cmd->setPushConstants(&spec.push, sizeof(spec.push));
         cmd->dispatch(1, 1);
         cmd->close();
         device->executeCommandList(cmd);
@@ -3910,11 +3915,16 @@ void CheckUnderwaterPrepareFinalMurk(nvrhi::IDevice *device, const std::string &
     const auto vacuumGu = BuildUnderwaterTestGlobalUniform(W, H, MEDIA_TYPE_VACUUM);
     const auto glassGu = BuildUnderwaterTestGlobalUniform(W, H, MEDIA_TYPE_GLASS);
 
-    const auto offOut = probe.RunWithUniform(0u, input, zeroBloom, pushOff, tm, waterGu, depths, surfPosWorld, q2ViewDepths);
-    const auto waterOut = probe.RunWithUniform(0u, input, zeroBloom, pushOn, tm, waterGu, depths, surfPosWorld, q2ViewDepths);
-    const auto vacuumOut = probe.RunWithUniform(0u, input, zeroBloom, pushOn, tm, vacuumGu, depths, surfPosWorld, q2ViewDepths);
-    const auto glassOut = probe.RunWithUniform(0u, input, zeroBloom, pushOn, tm, glassGu, depths, surfPosWorld, q2ViewDepths);
-    const auto fpOut = probe.RunWithUniform(0u, input, zeroBloom, pushOn, tm, waterGu, depths, surfPosFp, q2ViewDepths);
+    const auto offOut = probe.RunWithUniform({
+        0u, input, zeroBloom, pushOff, tm, waterGu, depths, surfPosWorld, q2ViewDepths});
+    const auto waterOut = probe.RunWithUniform({
+        0u, input, zeroBloom, pushOn, tm, waterGu, depths, surfPosWorld, q2ViewDepths});
+    const auto vacuumOut = probe.RunWithUniform({
+        0u, input, zeroBloom, pushOn, tm, vacuumGu, depths, surfPosWorld, q2ViewDepths});
+    const auto glassOut = probe.RunWithUniform({
+        0u, input, zeroBloom, pushOn, tm, glassGu, depths, surfPosWorld, q2ViewDepths});
+    const auto fpOut = probe.RunWithUniform({
+        0u, input, zeroBloom, pushOn, tm, waterGu, depths, surfPosFp, q2ViewDepths});
 
     Require(MaxRgbDiff(vacuumOut, offOut) < 1e-4f, "dry air camera receives zero underwater murk");
     Require(MaxRgbDiff(glassOut, offOut) < 1e-4f, "non-water/non-acid media receives zero underwater murk");
@@ -3927,7 +3937,8 @@ void CheckUnderwaterPrepareFinalMurk(nvrhi::IDevice *device, const std::string &
     ShTonemapping darkTm = tm;
     darkTm.adaptedLuminance = 1e-4f;
     darkTm.avgLuminance = 1e-4f;
-    const auto darkOut = probe.RunWithUniform(0u, darkInput, zeroBloom, pushOn, darkTm, waterGu, depths, surfPosWorld, q2ViewDepths);
+    const auto darkOut = probe.RunWithUniform({
+        0u, darkInput, zeroBloom, pushOn, darkTm, waterGu, depths, surfPosWorld, q2ViewDepths});
     for (size_t i = 0; i < darkOut.size(); i += 4u)
     {
         Require(darkOut[i] < 0.03f && darkOut[i + 1] < 0.03f && darkOut[i + 2] < 0.03f,
