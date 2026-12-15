@@ -27,6 +27,7 @@
 #define RESTIR_HLSLI_
 
 #define Q2_RESTIR_MAX_SAMPLES 128u
+#define Q2_RESTIR_CANONICAL_CONFIDENCE 4u
 #define Q2_RESTIR_LIGHT_ID_MASK 0xFFFFu
 #define Q2_RESTIR_SAMPLE_SEED_SHIFT 16u
 
@@ -255,6 +256,22 @@ void q2RestirClampSamples(inout ShRestirReservoir reservoir, const uint maxSampl
     const float scale = float(maxSamples) / float(reservoir.sampleCount);
     reservoir.weightSum *= scale;
     reservoir.sampleCount = maxSamples;
+}
+
+// Re-expresses a non-empty reservoir at a deterministic confidence weight while keeping its
+// unbiased estimator W = weightSum / (sampleCount * selectedTarget) strictly invariant. Used
+// after initial M-candidate RIS (and before pre-reuse visibility) so temporal and spatial
+// Pairwise MIS balance reflects the single visibility-tested canonical sample rather than M.
+void q2RestirSetConfidence(inout ShRestirReservoir reservoir, const uint confidence)
+{
+    if (confidence == 0u || reservoir.sampleCount == 0u || reservoir.sampleCount == confidence)
+    {
+        return;
+    }
+
+    const float scale = float(confidence) / float(reservoir.sampleCount);
+    reservoir.weightSum *= scale;
+    reservoir.sampleCount = confidence;
 }
 
 #endif

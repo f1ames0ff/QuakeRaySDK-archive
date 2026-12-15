@@ -34,6 +34,7 @@ namespace qray
 
 inline constexpr uint32_t kRestirLightIndexNone = 32767u; // LIGHT_INDEX_NONE
 inline constexpr uint32_t kRestirMaxSamples = 128u;
+inline constexpr uint32_t kRestirCanonicalConfidence = 4u;
 inline constexpr uint32_t kRestirLightIdMask = 0xFFFFu;
 inline constexpr uint32_t kRestirSampleSeedShift = 16u;
 
@@ -244,6 +245,20 @@ inline void RestirClampSamples(RestirReservoir &reservoir, uint32_t maxSamples)
     const float scale = float(maxSamples) / float(reservoir.sampleCount);
     reservoir.weightSum *= scale;
     reservoir.sampleCount = maxSamples;
+}
+
+// Re-expresses a non-empty reservoir at a deterministic confidence weight without changing
+// W = weightSum / (sampleCount * target). Mirrors Restir.hlsli::q2RestirSetConfidence.
+inline void RestirSetConfidence(RestirReservoir &reservoir, uint32_t confidence)
+{
+    if (confidence == 0u || reservoir.sampleCount == 0u || reservoir.sampleCount == confidence)
+    {
+        return;
+    }
+
+    const float scale = float(confidence) / float(reservoir.sampleCount);
+    reservoir.weightSum *= scale;
+    reservoir.sampleCount = confidence;
 }
 
 // Combines a local-light canonical reservoir with a deterministic directional sun candidate using

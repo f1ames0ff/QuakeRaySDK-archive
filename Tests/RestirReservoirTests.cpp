@@ -16,6 +16,8 @@
 
 #include "RestirReservoir.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -826,6 +828,253 @@ void TestOccludedCandidateCullingUnbiasedAndMonotonicVariance()
           culled4.variance, culled16.variance, culled64.variance);
 }
 
+struct SimConfidenceStats
+{
+    double mean = 0.0;
+    double variance = 0.0;
+};
+
+float SimLightTarget(uint32_t lightId)
+{
+    return (lightId < 2u) ? 2.0f : 1.0f;
+}
+
+template <typename RngFn>
+uint32_t SampleSimProposalLight(RngFn &&nextFloat)
+{
+    const float u = nextFloat();
+    if (u < 0.45f)
+    {
+        return 0u;
+    }
+    if (u < 0.90f)
+    {
+        return 1u;
+    }
+    return (u < 0.95f) ? 2u : 3u;
+}
+
+float SimLightProposalPdf(uint32_t lightId)
+{
+    return (lightId < 2u) ? 0.45f : 0.05f;
+}
+
+template <typename RngFn>
+bool EvalSimVisibility(uint32_t packedLight, RngFn && /*nextFloat*/)
+{
+    const uint32_t lightId = qray::RestirLightId(packedLight);
+    const uint32_t seed16 = qray::RestirSampleSeed16(packedLight);
+    return (lightId >= 2u) || (seed16 >= 8u);
+}
+
+template <typename RngFn>
+qray::RestirReservoir BuildDecoupledCanonicalSim(uint32_t candidates,
+                                                 bool decoupleConfidence,
+                                                 RngFn &&nextFloat,
+                                                 bool &outCanonOccluded)
+{
+    const uint32_t canonSeed16 = std::min(uint32_t(nextFloat() * 16.0f), 15u);
+    qray::RestirReservoir res;
+    for (uint32_t i = 0u; i < candidates; i++)
+    {
+        const uint32_t li = SampleSimProposalLight(nextFloat);
+        const float target = SimLightTarget(li);
+        const float weight = target / SimLightProposalPdf(li);
+        qray::RestirAddSample(res, qray::RestirPackLightSample(li, canonSeed16),
+                              weight, target, nextFloat());
+    }
+    if (decoupleConfidence)
+    {
+        qray::RestirSetConfidence(res, qray::kRestirCanonicalConfidence);
+    }
+
+    outCanonOccluded = false;
+    if (qray::RestirIsUsable(res) && !EvalSimVisibility(res.lightIndex, nextFloat))
+    {
+        outCanonOccluded = true;
+        res.lightIndex = qray::kRestirLightIndexNone;
+        res.weightSum = 0.0f;
+        res.selectedTarget = 0.0f;
+    }
+    return res;
+}
+
+template <typename RngFn>
+void MergeSimNeighbor(qray::RestirReservoir &dst,
+                      qray::RestirReservoir src,
+                      uint32_t maxConfidence,
+                      RngFn &&nextFloat)
+{
+    if (!qray::RestirHasValidHistory(src))
+    {
+        return;
+    }
+
+    qray::RestirClampSamples(src, maxConfidence);
+    const float tgt = qray::RestirIsUsable(src)
+        ? SimLightTarget(qray::RestirLightId(src.lightIndex))
+        : 0.0f;
+    const float cAt = qray::RestirIsUsable(dst)
+        ? SimLightTarget(qray::RestirLightId(dst.lightIndex))
+        : 0.0f;
+    qray::RestirMerge(dst, src, tgt, cAt, nextFloat());
+}
+
+template <typename RngFn>
+double ShadeAndRecordSimPixel(qray::RestirReservoir &chosen,
+                              uint32_t canonLight,
+                              bool canonOccluded,
+                              RngFn &&nextFloat)
+{
+    if (!qray::RestirIsUsable(chosen))
+    {
+        return 0.0;
+    }
+
+    const bool isCanon = (chosen.lightIndex == canonLight) && !canonOccluded;
+    if (isCanon || EvalSimVisibility(chosen.lightIndex, nextFloat))
+    {
+        return double(qray::RestirWeight(chosen)) *
+               double(SimLightTarget(qray::RestirLightId(chosen.lightIndex)));
+    }
+
+    chosen.lightIndex = qray::kRestirLightIndexNone;
+    chosen.weightSum = 0.0f;
+    chosen.selectedTarget = 0.0f;
+    return 0.0;
+}
+
+template <typename RngFn>
+double StepSimFrame(std::array<qray::RestirReservoir, 3> &history,
+                    uint32_t candidates,
+                    bool decoupleConfidence,
+                    RngFn &&nextFloat)
+{
+    std::array<qray::RestirReservoir, 3> inter = {};
+    std::array<uint32_t, 3> canonLights = {};
+    std::array<bool, 3> canonOcc = {};
+    for (size_t p = 0u; p < 3u; p++)
+    {
+        inter[p] = BuildDecoupledCanonicalSim(candidates, decoupleConfidence, nextFloat, canonOcc[p]);
+        canonLights[p] = qray::RestirIsUsable(inter[p]) ? inter[p].lightIndex : qray::kRestirLightIndexNone;
+        const uint32_t histCap = qray::RestirIsValidZero(history[p]) ? 4u : 16u;
+        MergeSimNeighbor(inter[p], history[p], histCap, nextFloat);
+    }
+
+    double pixel0Shaded = 0.0;
+    for (size_t p = 0u; p < 3u; p++)
+    {
+        qray::RestirReservoir chosen = inter[p];
+        MergeSimNeighbor(chosen, inter[(p + 1u) % 3u], 4u, nextFloat);
+        MergeSimNeighbor(chosen, inter[(p + 2u) % 3u], 4u, nextFloat);
+        qray::RestirClampSamples(chosen, 20u);
+
+        const double shaded = ShadeAndRecordSimPixel(chosen, canonLights[p], canonOcc[p], nextFloat);
+        history[p] = chosen;
+        if (p == 0u)
+        {
+            pixel0Shaded = shaded;
+        }
+    }
+    return pixel0Shaded;
+}
+
+SimConfidenceStats RunTemporalSpatialConfidenceSim(uint32_t candidates,
+                                                 bool decoupleConfidence,
+                                                 int trials)
+{
+    constexpr int kFrames = 24;
+    uint32_t rng = 0x2F6E2B1u ^ (candidates * 4099u + (decoupleConfidence ? 17u : 0u));
+    auto nextFloat = [&rng]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return float(rng >> 8) * (1.0f / 16777216.0f);
+    };
+
+    double sum = 0.0;
+    double sumSq = 0.0;
+    uint64_t sampleCountTotal = 0u;
+    for (int t = 0; t < trials; t++)
+    {
+        std::array<qray::RestirReservoir, 3> history = {};
+        for (int f = 0; f < kFrames; f++)
+        {
+            const double shaded = StepSimFrame(history, candidates, decoupleConfidence, nextFloat);
+            if (f >= kFrames / 2)
+            {
+                sum += shaded;
+                sumSq += shaded * shaded;
+                sampleCountTotal++;
+            }
+        }
+    }
+
+    const double mean = sum / double(sampleCountTotal);
+    return { mean, std::max(0.0, (sumSq / double(sampleCountTotal)) - mean * mean) };
+}
+
+void TestCanonicalConfidenceHelperInvariants()
+{
+    qray::RestirReservoir emptyRes;
+    qray::RestirSetConfidence(emptyRes, qray::kRestirCanonicalConfidence);
+    CHECK(emptyRes.sampleCount == 0u && emptyRes.weightSum == 0.0f,
+          "RestirSetConfidence must remain a no-op on empty reservoirs");
+
+    const uint32_t sampleCounts[4] = { 1u, 4u, 8u, 64u };
+    for (uint32_t sc : sampleCounts)
+    {
+        qray::RestirReservoir r = MakeReservoir(2u, sc, float(sc) * 7.5f, 3.0f);
+        const float origW = qray::RestirWeight(r);
+        qray::RestirSetConfidence(r, 0u);
+        CHECK(r.sampleCount == sc, "RestirSetConfidence must ignore zero confidence");
+        qray::RestirSetConfidence(r, qray::kRestirCanonicalConfidence);
+        CHECK(r.sampleCount == qray::kRestirCanonicalConfidence &&
+                  NearlyEqual(qray::RestirWeight(r), origW),
+              "RestirSetConfidence(%u->4) must preserve W=%.4f", sc, origW);
+    }
+
+    qray::RestirReservoir zero64 = MakeReservoir(qray::kRestirLightIndexNone, 64u, 0.0f, 0.0f);
+    qray::RestirSetConfidence(zero64, qray::kRestirCanonicalConfidence);
+    CHECK(qray::RestirIsValidZero(zero64) && zero64.sampleCount == qray::kRestirCanonicalConfidence,
+          "RestirSetConfidence must preserve valid-zero occluded state at canonical confidence");
+}
+
+void TestCanonicalConfidenceDecouplingUnbiasedAndMonotonicAcrossM()
+{
+    TestCanonicalConfidenceHelperInvariants();
+
+    constexpr int kTrials = 2500;
+    constexpr double kExactVisible = 4.0;
+    const SimConfidenceStats raw4 = RunTemporalSpatialConfidenceSim(4u, false, kTrials);
+    const SimConfidenceStats raw64 = RunTemporalSpatialConfidenceSim(64u, false, kTrials);
+    CHECK(raw64.variance > raw4.variance * 1.8,
+          "uncapped confidence worsens steady-state variance from M=4 (%.3f) to M=64 (%.3f)",
+          raw4.variance, raw64.variance);
+
+    const SimConfidenceStats dec1 = RunTemporalSpatialConfidenceSim(1u, true, kTrials);
+    const SimConfidenceStats dec4 = RunTemporalSpatialConfidenceSim(4u, true, kTrials);
+    const SimConfidenceStats dec8 = RunTemporalSpatialConfidenceSim(8u, true, kTrials);
+    const SimConfidenceStats dec64 = RunTemporalSpatialConfidenceSim(64u, true, kTrials);
+
+    const bool allUnbiased =
+        std::fabs(dec1.mean - kExactVisible) < 0.08 &&
+        std::fabs(dec4.mean - kExactVisible) < 0.06 &&
+        std::fabs(dec8.mean - kExactVisible) < 0.06 &&
+        std::fabs(dec64.mean - kExactVisible) < 0.06;
+    CHECK(allUnbiased,
+          "canonical confidence decoupling must keep temporal+spatial ReSTIR unbiased across M=1..64 "
+          "(means: %.3f, %.3f, %.3f, %.3f vs %.2f)",
+          dec1.mean, dec4.mean, dec8.mean, dec64.mean, kExactVisible);
+    const bool monotonicVar =
+        dec4.variance < dec1.variance &&
+        dec8.variance <= dec4.variance * 1.05 &&
+        dec64.variance <= dec8.variance * 1.05 &&
+        dec64.variance < raw64.variance * 0.45;
+    CHECK(monotonicVar,
+          "canonical confidence decoupling cuts M=64 variance monotonically (v1=%.3f, v4=%.3f, "
+          "v8=%.3f, v64=%.3f vs raw64=%.3f)",
+          dec1.variance, dec4.variance, dec8.variance, dec64.variance, raw64.variance);
+}
+
 } // namespace
 
 int main()
@@ -852,6 +1101,7 @@ int main()
     TestUnoccludedMeanPartitionDropClamp();
     TestPackedSampleSeedAndMaskedAreaUnbiased();
     TestOccludedCandidateCullingUnbiasedAndMonotonicVariance();
+    TestCanonicalConfidenceDecouplingUnbiasedAndMonotonicAcrossM();
 
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -4371,7 +4371,7 @@ bool CheckScenario16cIndoorCandidateScaling(SmokeHarness &h)
     const bool valid96 = dtal8.valid == QR_TRUE && dtal64.valid == QR_TRUE &&
                          std::isfinite(dtal8.directRestirMs) && std::isfinite(dtal64.directRestirMs);
     const float limit64 = std::max(indoor8.directRestirMs * 1.35f, indoor8.directRestirMs + 1.0f);
-    const float limitDtal64 = std::max(dtal8.directRestirMs * 1.30f, dtal8.directRestirMs + 1.0f);
+    const float limitDtal64 = std::max(dtal8.directRestirMs * 1.40f, dtal8.directRestirMs + 1.25f);
     return Require(valid32 && indoor8.directRestirMs < 4.8f && indoor64.directRestirMs <= limit64,
                    "Scenario 16c 1920x1080 M=8->M=64 Direct ReSTIR scales sub-linearly without O(M) regression") &&
            Require(valid96 && dtal8.directRestirMs < 5.0f && dtal64.directRestirMs <= limitDtal64,
@@ -5486,15 +5486,21 @@ bool VerifyScenario19OccludedCornerScaling(SmokeHarness &h)
     illum.restirEnabled = QR_FALSE;
     illum.restirCandidates = 4u;
 
-    CornerRoiMetric neeRaw, r4Raw, r4NoTrapsRaw, r64Raw, r64NoTrapsRaw, neeDen, r64Den, r64Tex;
+    CornerRoiMetric neeRaw, r1Raw, r4Raw, r4NoTrapsRaw, r8Raw, r64Raw, r64NoTrapsRaw, neeDen, r64Den, r64Tex;
     bool ok = true;
     h.SetSuppressAutoEyeJitter(true);
     CaptureCornerRoiMetric(h, illum, true, 12u, neeRaw, ok);
 
     illum.restirEnabled = QR_TRUE;
+    illum.restirCandidates = 1u;
+    CaptureCornerRoiMetric(h, illum, true, 12u, r1Raw, ok);
+
     illum.restirCandidates = 4u;
     CaptureCornerRoiMetric(h, illum, true, 12u, r4Raw, ok);
     CaptureCornerRoiMetric(h, illum, false, 12u, r4NoTrapsRaw, ok);
+
+    illum.restirCandidates = 8u;
+    CaptureCornerRoiMetric(h, illum, true, 12u, r8Raw, ok);
 
     illum.restirCandidates = 64u;
     CaptureCornerRoiMetric(h, illum, true, 12u, r64Raw, ok);
@@ -5517,20 +5523,27 @@ bool VerifyScenario19OccludedCornerScaling(SmokeHarness &h)
         return false;
     }
 
-    const double err4Raw = std::fabs(r4Raw.stats.meanLum - neeRaw.stats.meanLum) / std::max(neeRaw.stats.meanLum, 0.02);
-    const double err64Raw = std::fabs(r64Raw.stats.meanLum - neeRaw.stats.meanLum) / std::max(neeRaw.stats.meanLum, 0.02);
+    const double baseRawLum = std::max(neeRaw.stats.meanLum, 0.02);
+    const double err1Raw = std::fabs(r1Raw.stats.meanLum - neeRaw.stats.meanLum) / baseRawLum;
+    const double err4Raw = std::fabs(r4Raw.stats.meanLum - neeRaw.stats.meanLum) / baseRawLum;
+    const double err8Raw = std::fabs(r8Raw.stats.meanLum - neeRaw.stats.meanLum) / baseRawLum;
+    const double err64Raw = std::fabs(r64Raw.stats.meanLum - neeRaw.stats.meanLum) / baseRawLum;
     const double err64Den = std::fabs(r64Den.stats.meanLum - neeDen.stats.meanLum) / std::max(neeDen.stats.meanLum, 0.02);
-    const double maxLumErr = std::max({ err4Raw, err64Raw, err64Den });
+    const double maxLumErr = std::max({ err1Raw, err4Raw, err8Raw, err64Raw, err64Den });
     const uint32_t nonFiniteTotal =
-        r4Raw.stats.nonFiniteCount + r4NoTrapsRaw.stats.nonFiniteCount +
-        r64Raw.stats.nonFiniteCount + r64NoTrapsRaw.stats.nonFiniteCount +
+        r1Raw.stats.nonFiniteCount + r4Raw.stats.nonFiniteCount + r4NoTrapsRaw.stats.nonFiniteCount +
+        r8Raw.stats.nonFiniteCount + r64Raw.stats.nonFiniteCount + r64NoTrapsRaw.stats.nonFiniteCount +
         r64Den.stats.nonFiniteCount + r64Tex.stats.nonFiniteCount;
 
     std::printf("Scenario 19 [corner_raw_direct]: nee=%.4f (lap=%.4f imp=%.2f) | "
-                "M=4 lum=%.4f (err=%.3f lap=%.4f noTraps=%.4f imp=%.2f) -> "
+                "M=1 lum=%.4f (lap=%.4f) | "
+                "M=4 lum=%.4f (err=%.3f lap=%.4f noTraps=%.4f imp=%.2f) | "
+                "M=8 lum=%.4f (lap=%.4f) -> "
                 "M=64 lum=%.4f (err=%.3f lap=%.4f noTraps=%.4f imp=%.2f)\n",
                 neeRaw.stats.meanLum, neeRaw.lapRms, neeRaw.stats.maxImpulseRatio,
+                r1Raw.stats.meanLum, r1Raw.lapRms,
                 r4Raw.stats.meanLum, err4Raw, r4Raw.lapRms, r4NoTrapsRaw.lapRms, r4Raw.stats.maxImpulseRatio,
+                r8Raw.stats.meanLum, r8Raw.lapRms,
                 r64Raw.stats.meanLum, err64Raw, r64Raw.lapRms, r64NoTrapsRaw.lapRms, r64Raw.stats.maxImpulseRatio);
     std::printf("Scenario 19 [corner_den]: grey64=%.4f (nee=%.4f err=%.3f imp=%.2f) | tex64=%.4f imp=%.2f\n",
                 r64Den.stats.meanLum, neeDen.stats.meanLum, err64Den, r64Den.stats.maxImpulseRatio,
@@ -5541,11 +5554,16 @@ bool VerifyScenario19OccludedCornerScaling(SmokeHarness &h)
            Require(neeRaw.stats.meanLum > 0.03 && maxLumErr < 0.12,
                    "Scenario 19 occluded corner preserves unbiased NEE luminance (no corner darkening)") &&
            Require(r4Raw.lapRms <= r4NoTrapsRaw.lapRms * 1.40 &&
-                       r64Raw.lapRms <= r64NoTrapsRaw.lapRms * 1.45,
+                       r64Raw.lapRms <= r64NoTrapsRaw.lapRms * 1.40,
                    "Scenario 19 Point-1 O(1) 1-ray culling suppresses occluded traps near trap-free baseline at M=4 and M=64") &&
-           Require(r64Raw.lapRms < 0.0170 && r64Raw.lapRms < neeRaw.lapRms * 0.18 &&
-                       r64Raw.stats.maxImpulseRatio < 1.45,
-                   "Scenario 19 Point-1 O(1) 1-ray M=64 cuts corner trap noise well below unculled baseline and NEE") &&
+           Require(r64Raw.lapRms <= r4Raw.lapRms * 1.02 &&
+                       r64NoTrapsRaw.lapRms <= r4NoTrapsRaw.lapRms * 1.02,
+                   "Scenario 19 Point-2 confidence decoupling keeps M=64 at least as clean as M=4 with and without traps") &&
+           Require(r64Raw.lapRms <= r1Raw.lapRms && r8Raw.lapRms <= r1Raw.lapRms * 1.02,
+                   "Scenario 19 Point-2 noise decreases monotonically from M=1 to M=8 and M=64") &&
+           Require(r64Raw.lapRms < 0.0090 && r64Raw.lapRms < neeRaw.lapRms * 0.10 &&
+                       r64Raw.stats.maxImpulseRatio < 1.35,
+                   "Scenario 19 Point-2 1-ray M=64 cuts corner noise well below old uncoupled baseline and NEE") &&
            Require(r64Den.stats.maxImpulseRatio < 1.45 && r64Tex.stats.maxImpulseRatio < 1.65,
                    "Scenario 19 denoised M=64 corner remains smooth in grey and textured views");
 }

@@ -1659,6 +1659,12 @@ ShRestirReservoir q2RestirSampleCanonicalFiltered(const uint seed, const uint ca
             prep.sunTarget, sunProb, rnd16(seed, Q2_RNG_RESTIR_SUN));
     }
 
+    // Decouple Pairwise MIS confidence from the initial RIS candidate count M: regardless of
+    // whether M=1 or M=64 unoccluded candidates were streamed, this pixel traces one canonical
+    // visibility ray. Normalizing confidence before visibility keeps W and Pairwise MIS strictly
+    // unbiased while preventing high M from crushing temporal (<=16) and spatial (<=4+4) history.
+    q2RestirSetConfidence(reservoir, Q2_RESTIR_CANONICAL_CONFIDENCE);
+
     return reservoir;
 }
 
