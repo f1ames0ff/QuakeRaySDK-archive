@@ -111,7 +111,7 @@ inline float RestirWeight(const RestirReservoir &reservoir)
 
 // Adds one source sample. `weight` is target(x) / p(x) and `target` is target(x). The random
 // number `u` in [0, 1) picks the new representative with probability weight / weightSum.
-inline void RestirAddSample(RestirReservoir &reservoir,
+inline bool RestirAddSample(RestirReservoir &reservoir,
                             uint32_t lightIndex,
                             float weight,
                             float target,
@@ -133,7 +133,10 @@ inline void RestirAddSample(RestirReservoir &reservoir,
     {
         reservoir.lightIndex = lightIndex;
         reservoir.selectedTarget = target;
+        return true;
     }
+
+    return false;
 }
 
 // Remaps the previous-frame light index into the current frame's light array via prevToCur.

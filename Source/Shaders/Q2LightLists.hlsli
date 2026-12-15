@@ -268,6 +268,86 @@ float q2AreaDiskSelectionMass(const float3 center, const float3 normal, const fl
     return safeSolidAngle(area * effCosNL * safePositiveRcp(distSq));
 }
 
+bool q2DecodeTexturedAreaLocalObb(const ShLightEncoded encoded, out float3 outUnitN,
+                                  out float3 outUAxis, out float3 outVAxis,
+                                  out float3 outBoxCenter, out float outHalfU, out float outHalfV)
+{
+    const float nLenSq = dot(encoded.data_7.xyz, encoded.data_7.xyz);
+    if (!(nLenSq > 1e-12))
+    {
+        outUnitN = float3(0.0, 0.0, 1.0);
+        outUAxis = float3(1.0, 0.0, 0.0);
+        outVAxis = float3(0.0, 1.0, 0.0);
+        outBoxCenter = encoded.data_2.xyz;
+        outHalfU = 0.05;
+        outHalfV = 0.05;
+        return false;
+    }
+
+    outUnitN = encoded.data_7.xyz * rsqrt(nLenSq);
+    const float3 uAxisRaw = encoded.data_0.xyz - outUnitN * dot(encoded.data_0.xyz, outUnitN);
+    const float uLenSq = dot(uAxisRaw, uAxisRaw);
+    outUAxis = (uLenSq > 1e-10) ? (uAxisRaw * rsqrt(uLenSq)) : getColumn(getONB(outUnitN), 0);
+    outVAxis = normalize(cross(outUnitN, outUAxis));
+
+    const float rawNumVerts = encoded.data_2.w;
+    const uint packedExt16 = (rawNumVerts >= 3.0)
+        ? uint(max(rawNumVerts - floor(rawNumVerts), 0.0) * 131072.0 + 0.5)
+        : 0u;
+    const uint qU = packedExt16 & 0xFFu;
+    const uint qV = (packedExt16 >> 8u) & 0xFFu;
+    if (qU > 0u && qV > 0u)
+    {
+        outHalfU = 0.005 * exp2(float(qU - 1u) * (14.643856 / 254.0));
+        outHalfV = 0.005 * exp2(float(qV - 1u) * (14.643856 / 254.0));
+        const float midU = f16tof32(encoded.__pad0 & 0xFFFFu);
+        const float midV = f16tof32(encoded.__pad0 >> 16u);
+        outBoxCenter = encoded.data_2.xyz + outUAxis * midU + outVAxis * midV;
+        return true;
+    }
+
+    const TexturedAreaLight l = decodeAsTexturedAreaLight(encoded);
+    outBoxCenter = l.C;
+    outHalfU = 0.05;
+    outHalfV = 0.05;
+    if (l.numVerts >= 3)
+    {
+        float3 planeOrigin = (float3)0.0;
+        float uMin = 0.0;
+        float uMax = 0.0;
+        float vMin = 0.0;
+        float vMax = 0.0;
+        for (int i = 0; i < l.numVerts; i++)
+        {
+            const float3 wp = texturedAreaLightWorldPos(l, l.uvVerts[i]);
+            if (i == 0)
+            {
+                planeOrigin = wp;
+            }
+            else
+            {
+                const float3 d = wp - planeOrigin;
+                const float ku = dot(d, outUAxis);
+                const float kv = dot(d, outVAxis);
+                uMin = min(uMin, ku);
+                uMax = max(uMax, ku);
+                vMin = min(vMin, kv);
+                vMax = max(vMax, kv);
+            }
+        }
+        outBoxCenter = planeOrigin + outUAxis * (0.5 * (uMin + uMax)) + outVAxis * (0.5 * (vMin + vMax));
+        outHalfU = max(0.5 * (uMax - uMin), 0.01);
+        outHalfV = max(0.5 * (vMax - vMin), 0.01);
+    }
+    else
+    {
+        const float eqR = max(sqrt(max(l.area, 0.0) / M_PI), 0.05);
+        outHalfU = eqR;
+        outHalfV = eqR;
+    }
+    return true;
+}
+
 float q2LightSelectionMassGeomPrecomp(
     const ShLightEncoded encoded, const float3 p, const float3 n, const float3 nGeom,
     const bool allowBackFace, const float3 V, const float3 R, const float baseAlpha,
@@ -288,56 +368,21 @@ float q2LightSelectionMassGeomPrecomp(
     }
     else if (encoded.lightType == LIGHT_TYPE_TEXTURED_AREA)
     {
-        const TexturedAreaLight l = decodeAsTexturedAreaLight(encoded);
-        const float nLenSq = dot(l.normal, l.normal);
-        if (!(nLenSq > 1e-12))
+        float3 unitN;
+        float3 uAxis;
+        float3 vAxis;
+        float3 boxCenter;
+        float  halfU;
+        float  halfV;
+        if (!q2DecodeTexturedAreaLocalObb(encoded, unitN, uAxis, vAxis, boxCenter, halfU, halfV))
         {
             return 0.0;
         }
-        const float3 unitN = l.normal * rsqrt(nLenSq);
-        float3 uAxis = l.A - unitN * dot(l.A, unitN);
-        const float uLenSq = dot(uAxis, uAxis);
-        uAxis = (uLenSq > 1e-10) ? (uAxis * rsqrt(uLenSq)) : getColumn(getONB(unitN), 0);
-        const float3 vAxis = normalize(cross(unitN, uAxis));
 
-        float3 boxCenter = l.C;
-        float halfU = 0.05;
-        float halfV = 0.05;
-        if (l.numVerts >= 3)
-        {
-            float3 planeOrigin = (float3)0.0;
-            float uMin = 0.0;
-            float uMax = 0.0;
-            float vMin = 0.0;
-            float vMax = 0.0;
-            for (int i = 0; i < l.numVerts; i++)
-            {
-                const float3 wp = texturedAreaLightWorldPos(l, l.uvVerts[i]);
-                if (i == 0)
-                {
-                    planeOrigin = wp;
-                }
-                else
-                {
-                    const float3 d = wp - planeOrigin;
-                    const float ku = dot(d, uAxis);
-                    const float kv = dot(d, vAxis);
-                    uMin = min(uMin, ku);
-                    uMax = max(uMax, ku);
-                    vMin = min(vMin, kv);
-                    vMax = max(vMax, kv);
-                }
-            }
-            boxCenter = planeOrigin + uAxis * (0.5 * (uMin + uMax)) + vAxis * (0.5 * (vMin + vMax));
-            halfU = max(0.5 * (uMax - uMin), 0.01);
-            halfV = max(0.5 * (vMax - vMin), 0.01);
-        }
-        else
-        {
-            const float eqR = max(sqrt(max(l.area, 0.0) / M_PI), 0.05);
-            halfU = eqR;
-            halfV = eqR;
-        }
+        const float lightArea = encoded.data_7.w;
+        const float meanEmiss = encoded.data_1.w;
+        const float coneCosInner = encoded.coneCosInner;
+        const float coneCosOuter = encoded.coneCosOuter;
 
         const float3 rel = p - boxCenter;
         const float h = dot(rel, unitN);
@@ -366,8 +411,8 @@ float q2LightSelectionMassGeomPrecomp(
         const float dClosest = sqrt(max(h * h + exU * exU + exV * exV, square(DTAL_MIN_DISTANCE)));
         const float cosRect = saturate(h / dClosest);
 
-        const float spotW = (l.coneCosOuter > 0.0)
-            ? getSpotFactor(cosRect, l.coneCosInner, l.coneCosOuter)
+        const float spotW = (coneCosOuter > 0.0)
+            ? getSpotFactor(cosRect, coneCosInner, coneCosOuter)
             : sqrt(cosRect);
         if (!(spotW > 0.0))
         {
@@ -412,12 +457,12 @@ float q2LightSelectionMassGeomPrecomp(
             return 0.0;
         }
 
-        const float areaReg = max(l.area * (0.5 / M_PI), square(DTAL_MIN_DISTANCE));
+        const float areaReg = max(lightArea * (0.5 / M_PI), square(DTAL_MIN_DISTANCE));
         const float distSq = isSdrLightingMode() ? sdrEffectiveDistanceSq(dClosest) : square(dClosest);
-        const float rawDw = safeSolidAngle(l.area * cosRect * safePositiveRcp(distSq + areaReg));
-        const float mass = q2CapAreaLightSolidAngle(l.area, rawDw) * spotW;
+        const float rawDw = safeSolidAngle(lightArea * cosRect * safePositiveRcp(distSq + areaReg));
+        const float mass = q2CapAreaLightSolidAngle(lightArea, rawDw) * spotW;
 
-        return mass * brdfW * max(l.meanEmiss, 1e-4);
+        return mass * brdfW * max(meanEmiss, 1e-4);
     }
     else if (encoded.lightType == LIGHT_TYPE_DTAL_GROUP)
     {
@@ -515,6 +560,48 @@ float q2LightSelectionMass(const ShLightEncoded encoded, const float3 p, const f
     const float baseAlpha = sqrt(2.0 / (max(phongExp, 0.0) + 2.0));
     return q2LightSelectionMassPrecomp(
         encoded, p, n, V, R, baseAlpha, phongExp, phongScale, phongWeight);
+}
+
+void q2DecodeLightRepresentativeSphere(const ShLightEncoded encoded, out float3 outCenter, out float outRadius)
+{
+    if (encoded.lightType == LIGHT_TYPE_TRIANGLE)
+    {
+        const float3 p0 = encoded.data_0.xyz;
+        const float3 p1 = encoded.data_1.xyz;
+        const float3 p2 = encoded.data_2.xyz;
+        outCenter = (p0 + p1 + p2) * (1.0 / 3.0);
+        outRadius = max(max(length(p0 - outCenter), length(p1 - outCenter)),
+                        max(length(p2 - outCenter), 0.02));
+    }
+    else if (encoded.lightType == LIGHT_TYPE_TEXTURED_AREA)
+    {
+        float3 unitN;
+        float3 uAxis;
+        float3 vAxis;
+        float3 boxCenter;
+        float  halfU;
+        float  halfV;
+        if (q2DecodeTexturedAreaLocalObb(encoded, unitN, uAxis, vAxis, boxCenter, halfU, halfV))
+        {
+            outCenter = boxCenter;
+            outRadius = max(sqrt(halfU * halfU + halfV * halfV), 0.03);
+        }
+        else
+        {
+            outCenter = encoded.data_2.xyz;
+            outRadius = max(sqrt(max(encoded.data_7.w, 0.0) / M_PI), 0.05);
+        }
+    }
+    else if (encoded.lightType == LIGHT_TYPE_DTAL_GROUP)
+    {
+        outCenter = encoded.data_2.xyz;
+        outRadius = max(encoded.data_1.w, 0.05);
+    }
+    else
+    {
+        outCenter = encoded.data_0.xyz;
+        outRadius = max(encoded.data_0.w, 0.02);
+    }
 }
 
 float q2FastMass(float m, float stratumMax)

@@ -329,7 +329,8 @@ void shadeDirectRestir(inout DirectAccum acc, const int2 pix, const uint seed, c
 {
     uint flags;
     uint canonicalLight;
-    ShRestirReservoir chosen = q2RestirLoadIntermediate(pix, flags, canonicalLight);
+    uint occHintLight;
+    ShRestirReservoir chosen = q2RestirLoadIntermediateEx(pix, flags, canonicalLight, occHintLight);
 
     if ((flags & Q2_RESTIR_FLAG_NO_SPATIAL) == 0u)
     {
@@ -360,6 +361,14 @@ void shadeDirectRestir(inout DirectAccum acc, const int2 pix, const uint seed, c
 
             if (!facing || !(getLuminance(vis) > 0.0))
             {
+                if (!isSun && lightIndex < 4096u && facing)
+                {
+                    const uint pass2Slot = (uint(max(pix.x, 0)) + uint(max(pix.y, 0)) * 3u + globalUniform.frameId) & 3u;
+                    if (occHintLight == uint(LIGHT_INDEX_NONE) || pass2Slot == 0u)
+                    {
+                        occHintLight = lightIndex;
+                    }
+                }
                 // Keep the confidence, drop the weight, and remember the occluded light and its
                 // contribution weight for the gradient replay.
                 const uint occludedLight = (lightIndex < 4096u) ? lightIndex : 0xFFFFu;
@@ -369,6 +378,10 @@ void shadeDirectRestir(inout DirectAccum acc, const int2 pix, const uint seed, c
                 chosen.lightIndex = occludedLight | (packedReplayW << 16u);
                 chosen.weightSum = 0.0;
                 chosen.selectedTarget = 0.0;
+            }
+            else if (occHintLight == lightIndex)
+            {
+                occHintLight = uint(LIGHT_INDEX_NONE);
             }
 
             const float lightPdf = 1.0 / reservoirWeight;
@@ -401,7 +414,7 @@ void shadeDirectRestir(inout DirectAccum acc, const int2 pix, const uint seed, c
         {
             q2RestirClampSamples(chosen, 16u);
         }
-        q2RestirStore(pix, chosen);
+        q2RestirStoreFinal(pix, chosen, occHintLight);
     }
 
     // The sun's back-lit subsurface term runs only on translucent SSS surfaces (no ray on opaque).

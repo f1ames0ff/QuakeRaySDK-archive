@@ -87,23 +87,27 @@ void main()
 
     const int2 regularPix = getRegularPixFromCheckerboardPix(pix);
 
-    // Fetch previous frame's reservoir once before canonical sampling: its sun/local status (from
-    // frame t-1, independent of frame t's RNG) guides the unbiased sun mixture probability and is
-    // reused directly in the temporal merge below.
+    Q2RestirCandidateVisContext visCtx;
+    q2RestirInitScreenVisContext(pix, regularPix, surf, visCtx);
+
     ShRestirReservoir history;
     Q2RestirShadeParams prevParams;
     uint sunHint;
-    const bool hasHistory = q2RestirFetchTemporalHistory(
-        pix, regularPix, surf, params, history, prevParams, sunHint);
+    const bool hasHistory = q2RestirFetchTemporalHistoryEx(
+        pix, regularPix, surf, params, history, prevParams, sunHint, visCtx);
 
     float unoccludedMeanW = 0.0;
-    ShRestirReservoir reservoir = q2RestirSampleCanonical(
-        seed, canonSeed16, surf.cluster, gridCell, params, sunHint, unoccludedMeanW);
+    ShRestirReservoir reservoir = q2RestirSampleCanonicalFiltered(
+        seed, canonSeed16, gridCell, params, sunHint, visCtx, unoccludedMeanW);
 
-    // Visibility before reuse: an occluded canonical sample keeps its confidence (sampleCount) but
-    // gives up its weight, so neither the temporal merge below nor the neighbours' spatial merge
-    // can pick it. The pixel would shade it with exactly this ray (same point, same surface), so
-    // dropping it changes no expectation; pass 2 reuses the result when the canonical light wins.
+    const uint tileSlot = (uint(max(regularPix.x, 0)) + uint(max(regularPix.y, 0)) * 2u) % 5u;
+    uint occHintLight = (visCtx.occCount > 0u)
+        ? visCtx.occLights[tileSlot % visCtx.occCount]
+        : uint(LIGHT_INDEX_NONE);
+    const uint altOccHintLight = (visCtx.occCount > 1u)
+        ? visCtx.occLights[(tileSlot + 1u) % visCtx.occCount]
+        : uint(LIGHT_INDEX_NONE);
+
     uint canonicalLight = uint(LIGHT_INDEX_NONE);
     if (q2RestirIsUsable(reservoir))
     {
@@ -119,13 +123,26 @@ void main()
             if (!(getLuminance(vis) > 0.0))
             {
                 flags |= Q2_RESTIR_FLAG_CANON_OCCLUDED;
+                if (q2RestirIsRegularLight(canonicalLight))
+                {
+                    occHintLight = canonicalLight;
+                }
                 reservoir.lightIndex = uint(LIGHT_INDEX_NONE);
                 reservoir.weightSum = 0.0;
                 reservoir.selectedTarget = 0.0;
             }
-            else if (all(vis >= (float3)1.0))
+            else
             {
-                flags |= Q2_RESTIR_FLAG_CANON_VISIBLE;
+                if (occHintLight == canonicalLight)
+                {
+                    occHintLight = (altOccHintLight != canonicalLight)
+                        ? altOccHintLight
+                        : uint(LIGHT_INDEX_NONE);
+                }
+                if (all(vis >= (float3)1.0))
+                {
+                    flags |= Q2_RESTIR_FLAG_CANON_VISIBLE;
+                }
             }
         }
         else if (!(getLuminance(light.color) > 0.0) || isSun || sssMask <= 0.0)
@@ -133,6 +150,12 @@ void main()
             reservoir.lightIndex = uint(LIGHT_INDEX_NONE);
             reservoir.weightSum = 0.0;
             reservoir.selectedTarget = 0.0;
+        }
+        else if (occHintLight == canonicalLight)
+        {
+            occHintLight = (altOccHintLight != canonicalLight)
+                ? altOccHintLight
+                : uint(LIGHT_INDEX_NONE);
         }
     }
 
@@ -142,5 +165,14 @@ void main()
                             rnd16(seed, Q2_RNG_RESTIR_TEMPORAL));
     }
 
-    q2RestirStoreIntermediate(pix, reservoir, flags, canonicalLight);
+    if ((flags & Q2_RESTIR_FLAG_CANON_OCCLUDED) == 0u &&
+        canonicalLight != uint(LIGHT_INDEX_NONE) &&
+        q2RestirIsUsable(reservoir) &&
+        q2RestirLightId(reservoir.lightIndex) == canonicalLight &&
+        (!q2DirectUsesSampleSeed(canonicalLight) || q2RestirSampleSeed16(reservoir.lightIndex) == canonSeed16))
+    {
+        flags |= Q2_RESTIR_FLAG_CANON_IN_RES;
+    }
+
+    q2RestirStoreIntermediateEx(pix, reservoir, flags, canonicalLight, occHintLight);
 }

@@ -468,6 +468,49 @@ RoiStats AnalyzeRoi(const Rgba16fImage &img, uint32_t x0, uint32_t y0, uint32_t 
     return out;
 }
 
+double ComputeRoiLaplacianRms(const Rgba16fImage &img, uint32_t x0, uint32_t y0,
+                                uint32_t x1, uint32_t y1)
+{
+    const uint32_t ex0 = std::min(x0, img.width);
+    const uint32_t ey0 = std::min(y0, img.height);
+    const uint32_t ex1 = std::min(x1, img.width);
+    const uint32_t ey1 = std::min(y1, img.height);
+    if (ex1 - ex0 < 3u || ey1 - ey0 < 3u)
+    {
+        return 0.0;
+    }
+    auto lumAt = [&](uint32_t px, uint32_t py, double &outLum) -> bool {
+        const size_t idx = (size_t(py) * img.width + px) * 4u;
+        const double r = img.rgba[idx + 0u];
+        const double g = img.rgba[idx + 1u];
+        const double b = img.rgba[idx + 2u];
+        if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b))
+        {
+            return false;
+        }
+        outLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return true;
+    };
+    double sqSum = 0.0;
+    uint32_t count = 0u;
+    for (uint32_t y = ey0 + 1u; y + 1u < ey1; y++)
+    {
+        for (uint32_t x = ex0 + 1u; x + 1u < ex1; x++)
+        {
+            double c = 0.0, l = 0.0, r = 0.0, u = 0.0, d = 0.0;
+            if (!lumAt(x, y, c) || !lumAt(x - 1u, y, l) || !lumAt(x + 1u, y, r) ||
+                !lumAt(x, y - 1u, u) || !lumAt(x, y + 1u, d))
+            {
+                continue;
+            }
+            const double lap = c - 0.25 * (l + r + u + d);
+            sqSum += lap * lap;
+            count++;
+        }
+    }
+    return count > 0u ? std::sqrt(sqSum / double(count)) : 0.0;
+}
+
 void LookAtRhZUp(const float eye[3], const float target[3], float outView[16])
 {
     const float fx = target[0] - eye[0];
@@ -4170,6 +4213,35 @@ bool UploadDenseIndoor32Lights(QrInstance instance)
     return true;
 }
 
+bool UploadDenseIndoor96DtalLights(QrInstance instance, QrMaterial whiteMat)
+{
+    for (uint32_t i = 0u; i < 96u; i++)
+    {
+        const uint32_t colIdx = i % 12u;
+        const uint32_t rowIdx = i / 12u;
+        QrTexturedAreaLightUploadInfo lamp = {};
+        lamp.uniqueID = 99900ull + i;
+        lamp.color = { { 1.5f, 1.35f, 1.2f } };
+        lamp.A = { { 0.36f, 0.0f, 0.0f } };
+        lamp.B = { { 0.0f, 0.42f, 0.0f } };
+        lamp.C = { { -2.8f + 0.50f * float(colIdx), 0.8f + 0.72f * float(rowIdx), 2.75f } };
+        lamp.normal = { { 0.0f, 0.0f, -1.0f } };
+        lamp.area = 0.36f * 0.42f;
+        lamp.numVerts = 4;
+        lamp.uvVerts[0] = { { 0.0f, 0.0f } };
+        lamp.uvVerts[1] = { { 1.0f, 0.0f } };
+        lamp.uvVerts[2] = { { 1.0f, 1.0f } };
+        lamp.uvVerts[3] = { { 0.0f, 1.0f } };
+        lamp.material = whiteMat;
+        lamp.meanEmiss = 1.0f;
+        if (!CheckQr(qrUploadTexturedAreaLight(instance, &lamp), "upload indoor 96 DTAL light"))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 template <typename UploadFn>
 bool MeasureDirectPassAtSize(SmokeHarness &h, const float eye[3],
                              const QrDrawFrameIlluminationParams &illum,
@@ -4254,6 +4326,58 @@ bool CheckScenario16cHighResDirectTiming(SmokeHarness &h)
                    "Scenario 16c high-res 1920x1080 Direct ReSTIR reports valid timing and reduced direct shadow rays");
 }
 
+bool CheckScenario16cIndoorCandidateScaling(SmokeHarness &h)
+{
+    static constexpr uint32_t kHighW = 1920u;
+    static constexpr uint32_t kHighH = 1080u;
+    const float indoorEye[3] = { 0.0f, 0.2f, 1.3f };
+    QrDrawFrameIlluminationParams illum8 = MakeW36FullStackIllum(h, 0u);
+    illum8.restirCandidates = 8u;
+    QrDrawFrameIlluminationParams illum64 = illum8;
+    illum64.restirCandidates = 64u;
+
+    auto uploadDenseIndoor = [&](uint32_t) -> bool {
+        return UploadDenseIndoor32Lights(h.Instance());
+    };
+    auto uploadDenseDtal96 = [&](uint32_t) -> bool {
+        return UploadDenseIndoor96DtalLights(h.Instance(), h.WhiteMat());
+    };
+
+    QrIdTech8GpuTimings indoor8 = {};
+    QrIdTech8GpuTimings indoor64 = {};
+    QrIdTech8GpuTimings dtal8 = {};
+    QrIdTech8GpuTimings dtal64 = {};
+    Rgba16fImage restoreImg;
+    if (!MeasureDirectPassAtSize(h, indoorEye, illum8, kHighW, kHighH, uploadDenseIndoor, indoor8) ||
+        !MeasureDirectPassAtSize(h, indoorEye, illum64, kHighW, kHighH, uploadDenseIndoor, indoor64) ||
+        !MeasureDirectPassAtSize(h, indoorEye, illum8, kHighW, kHighH, uploadDenseDtal96, dtal8) ||
+        !MeasureDirectPassAtSize(h, indoorEye, illum64, kHighW, kHighH, uploadDenseDtal96, dtal64) ||
+        !h.RunFramesAndCapture(2u, indoorEye, &illum8, kWidth, kHeight, false, uploadDenseIndoor, restoreImg))
+    {
+        return false;
+    }
+
+    const float ratio32 = indoor64.directRestirMs / std::max(indoor8.directRestirMs, 0.1f);
+    const float ratioDtal = dtal64.directRestirMs / std::max(dtal8.directRestirMs, 0.1f);
+    std::printf("Scenario 16c (HighRes %ux%u 32-Light Indoor Scaling): "
+                "M=8 direct=%.2fms -> M=64 direct=%.2fms (ratio=%.2fx)\n",
+                kHighW, kHighH, indoor8.directRestirMs, indoor64.directRestirMs, ratio32);
+    std::printf("Scenario 16c (HighRes %ux%u 96-DTAL Indoor Scaling): "
+                "M=8 direct=%.2fms -> M=64 direct=%.2fms (ratio=%.2fx)\n",
+                kHighW, kHighH, dtal8.directRestirMs, dtal64.directRestirMs, ratioDtal);
+
+    const bool valid32 = indoor8.valid == QR_TRUE && indoor64.valid == QR_TRUE &&
+                         std::isfinite(indoor8.directRestirMs) && std::isfinite(indoor64.directRestirMs);
+    const bool valid96 = dtal8.valid == QR_TRUE && dtal64.valid == QR_TRUE &&
+                         std::isfinite(dtal8.directRestirMs) && std::isfinite(dtal64.directRestirMs);
+    const float limit64 = std::max(indoor8.directRestirMs * 1.35f, indoor8.directRestirMs + 1.0f);
+    const float limitDtal64 = std::max(dtal8.directRestirMs * 1.30f, dtal8.directRestirMs + 1.0f);
+    return Require(valid32 && indoor8.directRestirMs < 4.8f && indoor64.directRestirMs <= limit64,
+                   "Scenario 16c 1920x1080 M=8->M=64 Direct ReSTIR scales sub-linearly without O(M) regression") &&
+           Require(valid96 && dtal8.directRestirMs < 5.0f && dtal64.directRestirMs <= limitDtal64,
+                   "Scenario 16c 1920x1080 96-DTAL M=8->M=64 Direct ReSTIR scales sub-linearly via O(1)+O(log2 M)");
+}
+
 bool RunScenario16DirectRestirVisSpatialSun(SmokeHarness &h)
 {
     return CheckScenario16aCase(h, 0.0f, false) &&
@@ -4265,6 +4389,7 @@ bool RunScenario16DirectRestirVisSpatialSun(SmokeHarness &h)
            CheckScenario16bSunCase(h, 0.5f, true) &&
            CheckScenario16bSunContactAndBudget(h) &&
            CheckScenario16cHighResDirectTiming(h) &&
+           CheckScenario16cIndoorCandidateScaling(h) &&
            Require(h.ValidationErrors() == 0u,
                    "Scenario 16 zero Vulkan/NVRHI validation errors");
 }
@@ -5220,6 +5345,211 @@ bool VerifyScenario19RestirParityCase(SmokeHarness &h, QrMaterial maskedMat, con
                    "Scenario 19 eliminates circular wall DTAL halo noise around vertical wall lamp");
 }
 
+bool UploadScenario19OccludedCornerLights(QrInstance instance, QrMaterial whiteMat, bool includeTraps)
+{
+    if (includeTraps)
+    {
+        for (uint32_t i = 0u; i < 3u; i++)
+        {
+            QrTexturedAreaLightUploadInfo trapLamp = {};
+            trapLamp.uniqueID = 19201ull + i;
+            trapLamp.color = { { 28.0f, 23.0f, 10.0f } };
+            trapLamp.A = { { 0.70f, 0.0f, 0.0f } };
+            trapLamp.B = { { 0.0f, 0.60f, 0.0f } };
+            trapLamp.C = { { 67.4f, 5.2f + 0.9f * float(i), 2.95f } };
+            trapLamp.normal = { { 0.0f, 0.0f, -1.0f } };
+            trapLamp.area = 0.42f;
+            trapLamp.numVerts = 4;
+            trapLamp.uvVerts[0] = { { 0.0f, 0.0f } };
+            trapLamp.uvVerts[1] = { { 1.0f, 0.0f } };
+            trapLamp.uvVerts[2] = { { 1.0f, 1.0f } };
+            trapLamp.uvVerts[3] = { { 0.0f, 1.0f } };
+            trapLamp.material = whiteMat;
+            trapLamp.meanEmiss = 1.0f;
+            if (!CheckQr(qrUploadTexturedAreaLight(instance, &trapLamp), "upload scenario 19 alcove trap DTAL"))
+            {
+                return false;
+            }
+        }
+    }
+
+    const float visPos0[3] = { 72.2f, 3.0f, 2.6f };
+    const float visPos1[3] = { 74.0f, 4.2f, 2.3f };
+    const float visCol[3] = { 3.2f, 3.0f, 2.7f };
+    if (!UploadSpherical(instance, 19204ull, visPos0, visCol, 0.20f) ||
+        !UploadSpherical(instance, 19205ull, visPos1, visCol, 0.20f))
+    {
+        return false;
+    }
+
+    const float dimCol[3] = { 0.06f, 0.06f, 0.06f };
+    for (uint32_t i = 0u; i < 36u; i++)
+    {
+        const float dimPos[3] = {
+            65.0f + 1.4f * float(i % 8u),
+            0.2f + 0.8f * float(i / 8u),
+            3.25f,
+        };
+        if (!UploadSpherical(instance, 19210ull + i, dimPos, dimCol, 0.10f))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool UploadScenario19OccludedCornerScene(QrInstance instance, QrMaterial whiteMat, bool includeTraps)
+{
+    constexpr uint64_t kDynBase = 0x4000000000019200ull;
+    const std::array<QuadSpec, 8> roomQuads = { {
+        { whiteMat, QR_NO_MATERIAL, kDynBase + 0ull, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+          QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+          { { 64.0f, -1.0f, 0.0f }, { 76.0f, -1.0f, 0.0f }, { 76.0f, 8.2f, 0.0f }, { 64.0f, 8.2f, 0.0f } },
+          { 0.0f, 0.0f, 1.0f }, { 0.55f, 0.53f, 0.50f }, 0.78f, 0.0f, 0.0f, 0.0f },
+        { whiteMat, QR_NO_MATERIAL, kDynBase + 1ull, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+          QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+          { { 64.0f, 8.2f, 3.6f }, { 76.0f, 8.2f, 3.6f }, { 76.0f, -1.0f, 3.6f }, { 64.0f, -1.0f, 3.6f } },
+          { 0.0f, 0.0f, -1.0f }, { 0.50f, 0.50f, 0.52f }, 0.85f, 0.0f, 0.0f, 0.0f },
+        { whiteMat, QR_NO_MATERIAL, kDynBase + 2ull, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+          QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+          { { 64.0f, 7.95f, 0.0f }, { 76.0f, 7.95f, 0.0f }, { 76.0f, 7.95f, 3.6f }, { 64.0f, 7.95f, 3.6f } },
+          { 0.0f, -1.0f, 0.0f }, { 0.56f, 0.52f, 0.48f }, 0.76f, 0.0f, 0.0f, 0.0f },
+        { whiteMat, QR_NO_MATERIAL, kDynBase + 3ull, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+          QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+          { { 64.0f, -1.0f, 0.0f }, { 64.0f, 8.2f, 0.0f }, { 64.0f, 8.2f, 3.6f }, { 64.0f, -1.0f, 3.6f } },
+          { 1.0f, 0.0f, 0.0f }, { 0.48f, 0.48f, 0.48f }, 0.85f, 0.0f, 0.0f, 0.0f },
+        { whiteMat, QR_NO_MATERIAL, kDynBase + 4ull, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+          QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+          { { 76.0f, 8.2f, 0.0f }, { 76.0f, -1.0f, 0.0f }, { 76.0f, -1.0f, 3.6f }, { 76.0f, 8.2f, 3.6f } },
+          { -1.0f, 0.0f, 0.0f }, { 0.48f, 0.48f, 0.48f }, 0.85f, 0.0f, 0.0f, 0.0f },
+        { whiteMat, QR_NO_MATERIAL, kDynBase + 5ull, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+          QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+          { { 68.7f, 4.4f, 0.0f }, { 69.35f, 4.4f, 0.0f }, { 69.35f, 4.4f, 3.6f }, { 68.7f, 4.4f, 3.6f } },
+          { 0.0f, -1.0f, 0.0f }, { 0.52f, 0.50f, 0.46f }, 0.78f, 0.0f, 0.0f, 0.0f },
+        { whiteMat, QR_NO_MATERIAL, kDynBase + 6ull, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+          QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+          { { 69.35f, 4.4f, 0.0f }, { 69.35f, 7.95f, 0.0f }, { 69.35f, 7.95f, 3.6f }, { 69.35f, 4.4f, 3.6f } },
+          { 1.0f, 0.0f, 0.0f }, { 0.52f, 0.50f, 0.46f }, 0.78f, 0.0f, 0.0f, 0.0f },
+        { whiteMat, QR_NO_MATERIAL, kDynBase + 7ull, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+          QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+          { { 68.7f, 7.95f, 0.0f }, { 68.7f, 4.4f, 0.0f }, { 68.7f, 4.4f, 3.6f }, { 68.7f, 7.95f, 3.6f } },
+          { -1.0f, 0.0f, 0.0f }, { 0.52f, 0.50f, 0.46f }, 0.78f, 0.0f, 0.0f, 0.0f },
+    } };
+    for (QuadSpec q : roomQuads)
+    {
+        q.geomType = QR_GEOMETRY_TYPE_DYNAMIC;
+        if (!UploadQuad(instance, q))
+        {
+            return false;
+        }
+    }
+    return UploadScenario19OccludedCornerLights(instance, whiteMat, includeTraps);
+}
+
+struct CornerRoiMetric
+{
+    RoiStats stats;
+    double   lapRms = 0.0;
+};
+
+void CaptureCornerRoiMetric(SmokeHarness &h,
+                            const QrDrawFrameIlluminationParams &illum,
+                            bool includeTraps,
+                            uint32_t frameCount,
+                            CornerRoiMetric &outMetric,
+                            bool &ioOk)
+{
+    if (!ioOk)
+    {
+        return;
+    }
+    const float cornerEye[3] = { 70.0f, 1.2f, 1.50f };
+    auto uploadCorner = [&](uint32_t) -> bool {
+        return UploadScenario19OccludedCornerScene(h.Instance(), h.WhiteMat(), includeTraps);
+    };
+    Rgba16fImage img;
+    if (!h.RunFramesAndCapture(frameCount, cornerEye, &illum, kWidth, kHeight, false, uploadCorner, img))
+    {
+        ioOk = false;
+        return;
+    }
+    outMetric.stats = AnalyzeRoi(img, 340u, 140u, 450u, 235u);
+    outMetric.lapRms = ComputeRoiLaplacianRms(img, 340u, 140u, 450u, 235u);
+}
+
+bool VerifyScenario19OccludedCornerScaling(SmokeHarness &h)
+{
+    QrDrawFrameIlluminationParams illum = MakeW36FullStackIllum(h, 1u);
+    illum.fixedAlbedo = 0.5f;
+    illum.giBounceRays = 0.0f;
+    illum.denoiserEnabled = QR_FALSE;
+    illum.restirEnabled = QR_FALSE;
+    illum.restirCandidates = 4u;
+
+    CornerRoiMetric neeRaw, r4Raw, r4NoTrapsRaw, r64Raw, r64NoTrapsRaw, neeDen, r64Den, r64Tex;
+    bool ok = true;
+    h.SetSuppressAutoEyeJitter(true);
+    CaptureCornerRoiMetric(h, illum, true, 12u, neeRaw, ok);
+
+    illum.restirEnabled = QR_TRUE;
+    illum.restirCandidates = 4u;
+    CaptureCornerRoiMetric(h, illum, true, 12u, r4Raw, ok);
+    CaptureCornerRoiMetric(h, illum, false, 12u, r4NoTrapsRaw, ok);
+
+    illum.restirCandidates = 64u;
+    CaptureCornerRoiMetric(h, illum, true, 12u, r64Raw, ok);
+    CaptureCornerRoiMetric(h, illum, false, 12u, r64NoTrapsRaw, ok);
+
+    illum.giBounceRays = 1.0f;
+    illum.denoiserEnabled = QR_TRUE;
+    illum.restirEnabled = QR_FALSE;
+    CaptureCornerRoiMetric(h, illum, true, 12u, neeDen, ok);
+
+    illum.restirEnabled = QR_TRUE;
+    illum.restirCandidates = 64u;
+    CaptureCornerRoiMetric(h, illum, true, 12u, r64Den, ok);
+
+    illum.fixedAlbedo = 0.0f;
+    CaptureCornerRoiMetric(h, illum, true, 12u, r64Tex, ok);
+    h.SetSuppressAutoEyeJitter(false);
+    if (!ok)
+    {
+        return false;
+    }
+
+    const double err4Raw = std::fabs(r4Raw.stats.meanLum - neeRaw.stats.meanLum) / std::max(neeRaw.stats.meanLum, 0.02);
+    const double err64Raw = std::fabs(r64Raw.stats.meanLum - neeRaw.stats.meanLum) / std::max(neeRaw.stats.meanLum, 0.02);
+    const double err64Den = std::fabs(r64Den.stats.meanLum - neeDen.stats.meanLum) / std::max(neeDen.stats.meanLum, 0.02);
+    const double maxLumErr = std::max({ err4Raw, err64Raw, err64Den });
+    const uint32_t nonFiniteTotal =
+        r4Raw.stats.nonFiniteCount + r4NoTrapsRaw.stats.nonFiniteCount +
+        r64Raw.stats.nonFiniteCount + r64NoTrapsRaw.stats.nonFiniteCount +
+        r64Den.stats.nonFiniteCount + r64Tex.stats.nonFiniteCount;
+
+    std::printf("Scenario 19 [corner_raw_direct]: nee=%.4f (lap=%.4f imp=%.2f) | "
+                "M=4 lum=%.4f (err=%.3f lap=%.4f noTraps=%.4f imp=%.2f) -> "
+                "M=64 lum=%.4f (err=%.3f lap=%.4f noTraps=%.4f imp=%.2f)\n",
+                neeRaw.stats.meanLum, neeRaw.lapRms, neeRaw.stats.maxImpulseRatio,
+                r4Raw.stats.meanLum, err4Raw, r4Raw.lapRms, r4NoTrapsRaw.lapRms, r4Raw.stats.maxImpulseRatio,
+                r64Raw.stats.meanLum, err64Raw, r64Raw.lapRms, r64NoTrapsRaw.lapRms, r64Raw.stats.maxImpulseRatio);
+    std::printf("Scenario 19 [corner_den]: grey64=%.4f (nee=%.4f err=%.3f imp=%.2f) | tex64=%.4f imp=%.2f\n",
+                r64Den.stats.meanLum, neeDen.stats.meanLum, err64Den, r64Den.stats.maxImpulseRatio,
+                r64Tex.stats.meanLum, r64Tex.stats.maxImpulseRatio);
+
+    return Require(nonFiniteTotal == 0u,
+                   "Scenario 19 occluded corner outputs remain finite") &&
+           Require(neeRaw.stats.meanLum > 0.03 && maxLumErr < 0.12,
+                   "Scenario 19 occluded corner preserves unbiased NEE luminance (no corner darkening)") &&
+           Require(r4Raw.lapRms <= r4NoTrapsRaw.lapRms * 1.40 &&
+                       r64Raw.lapRms <= r64NoTrapsRaw.lapRms * 1.45,
+                   "Scenario 19 Point-1 O(1) 1-ray culling suppresses occluded traps near trap-free baseline at M=4 and M=64") &&
+           Require(r64Raw.lapRms < 0.0170 && r64Raw.lapRms < neeRaw.lapRms * 0.18 &&
+                       r64Raw.stats.maxImpulseRatio < 1.45,
+                   "Scenario 19 Point-1 O(1) 1-ray M=64 cuts corner trap noise well below unculled baseline and NEE") &&
+           Require(r64Den.stats.maxImpulseRatio < 1.45 && r64Tex.stats.maxImpulseRatio < 1.65,
+                   "Scenario 19 denoised M=64 corner remains smooth in grey and textured views");
+}
+
 bool RunScenario19WallDtalRestirNoHaloAndMotionStability(SmokeHarness &h)
 {
     QrMaterial maskedMat = QR_NO_MATERIAL;
@@ -5275,6 +5605,7 @@ bool RunScenario19WallDtalRestirNoHaloAndMotionStability(SmokeHarness &h)
 
     return Require(maxMeanDiff < 0.025 && maxMoveImp < 1.35,
                    "Scenario 19 camera motion stays free of wall-lamp denoiser boiling") &&
+           VerifyScenario19OccludedCornerScaling(h) &&
            Require(h.ValidationErrors() == 0u,
                    "Scenario 19 zero Vulkan/NVRHI validation errors");
 }

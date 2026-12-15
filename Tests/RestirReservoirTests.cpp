@@ -637,6 +637,195 @@ void TestPackedSampleSeedAndMaskedAreaUnbiased()
           seededMean, unseededMean);
 }
 
+struct CornerRisStats
+{
+    double mean = 0.0;
+    double variance = 0.0;
+    double misMean = 0.0;
+};
+
+struct CornerLightSpec
+{
+    uint32_t lightId = 0u;
+    float    unoccTarget = 0.0f;
+    float    propPdf = 0.0f;
+    float    trueVis = 1.0f;
+};
+
+CornerLightSpec SampleCornerProposal(float u)
+{
+    // 2 visible room lights (pdf=0.10, target=1.0), 4 bright occluded traps (pdf=0.015,
+    // target=30.0, vis=0), and 24 dim lights (pdf=0.74/24, target=0.04, vis=1.0). Exact=2.96.
+    if (u < 0.20f)
+    {
+        const uint32_t idx = (u < 0.10f) ? 1u : 2u;
+        return { idx, 1.0f, 0.10f, 1.0f };
+    }
+    if (u < 0.26f)
+    {
+        const uint32_t idx = 3u + std::min(uint32_t((u - 0.20f) / 0.015f), 3u);
+        return { idx, 30.0f, 0.015f, 0.0f };
+    }
+    const float rem = (u - 0.26f) / 0.74f;
+    const uint32_t idx = 7u + std::min(uint32_t(rem * 24.0f), 23u);
+    return { idx, 0.04f, 0.74f / 24.0f, 1.0f };
+}
+
+float EvalCornerLightTrueTarget(uint32_t lightId)
+{
+    if (lightId >= 1u && lightId <= 2u)
+    {
+        return 1.0f;
+    }
+    if (lightId >= 7u && lightId <= 30u)
+    {
+        return 0.04f;
+    }
+    return 0.0f;
+}
+
+float EvalCornerLightUnoccTarget(uint32_t lightId)
+{
+    if (lightId >= 1u && lightId <= 2u)
+    {
+        return 1.0f;
+    }
+    if (lightId >= 3u && lightId <= 6u)
+    {
+        return 30.0f;
+    }
+    if (lightId >= 7u && lightId <= 30u)
+    {
+        return 0.04f;
+    }
+    return 0.0f;
+}
+
+template <typename RngFn>
+qray::RestirReservoir BuildCanonicalCornerReservoir(uint32_t candidates,
+                                                  uint32_t numStrata,
+                                                  bool useVisCulling,
+                                                  RngFn &&nextFloat)
+{
+    bool occKnown[32] = {};
+    qray::RestirReservoir finalRes;
+    for (uint32_t k = 0u; k < numStrata; k++)
+    {
+        const uint32_t start = (candidates * k) / numStrata;
+        const uint32_t end = (candidates * (k + 1u)) / numStrata;
+        qray::RestirReservoir sRes;
+        float chosenUnocc = 0.0f;
+        for (uint32_t j = start; j < end; j++)
+        {
+            const CornerLightSpec prop = SampleCornerProposal(nextFloat());
+            float visEst = 1.0f;
+            if (useVisCulling && prop.lightId >= 3u && prop.lightId <= 6u)
+            {
+                visEst = occKnown[prop.lightId] ? 0.008f : 0.04f;
+            }
+            const float visTarget = prop.unoccTarget * visEst;
+            const float visWeight = visTarget / prop.propPdf;
+            if (qray::RestirAddSample(sRes, prop.lightId, visWeight, visTarget, nextFloat()))
+            {
+                chosenUnocc = prop.unoccTarget;
+            }
+        }
+        if (qray::RestirIsUsable(sRes) && chosenUnocc > 0.0f)
+        {
+            const float unbiasedW = qray::RestirWeight(sRes);
+            sRes.selectedTarget = chosenUnocc;
+            sRes.weightSum = unbiasedW * float(sRes.sampleCount) * chosenUnocc;
+            if (sRes.lightIndex >= 3u && sRes.lightIndex <= 6u)
+            {
+                occKnown[sRes.lightIndex] = true;
+                sRes.lightIndex = qray::kRestirLightIndexNone;
+                sRes.weightSum = 0.0f;
+                sRes.selectedTarget = 0.0f;
+            }
+        }
+        const bool hadPrevWeight = finalRes.weightSum > 0.0f;
+        finalRes.sampleCount += sRes.sampleCount;
+        finalRes.weightSum += sRes.weightSum;
+        if (sRes.weightSum > 0.0f &&
+            (!hadPrevWeight || nextFloat() * finalRes.weightSum < sRes.weightSum))
+        {
+            finalRes.lightIndex = sRes.lightIndex;
+            finalRes.selectedTarget = sRes.selectedTarget;
+        }
+    }
+    return finalRes;
+}
+
+CornerRisStats RunCornerRisExperiment(uint32_t candidates,
+                                      uint32_t numStrata,
+                                      bool useVisCulling,
+                                      int trials)
+{
+    uint32_t rng = 0x51A9F301u ^ (candidates * 977u + (useVisCulling ? 131u : 0u));
+    auto nextFloat = [&rng]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return float(rng >> 8) * (1.0f / 16777216.0f);
+    };
+
+    double sum = 0.0;
+    double sumSq = 0.0;
+    double misSum = 0.0;
+    for (int t = 0; t < trials; t++)
+    {
+        qray::RestirReservoir cur = BuildCanonicalCornerReservoir(candidates, numStrata, useVisCulling, nextFloat);
+        const double val = qray::RestirIsUsable(cur)
+            ? double(qray::RestirWeight(cur)) * double(EvalCornerLightTrueTarget(cur.lightIndex))
+            : 0.0;
+        sum += val;
+        sumSq += val * val;
+
+        qray::RestirReservoir nbr = BuildCanonicalCornerReservoir(candidates, numStrata, useVisCulling, nextFloat);
+        const float srcAtDst = qray::RestirIsUsable(nbr) ? EvalCornerLightUnoccTarget(nbr.lightIndex) : 0.0f;
+        const float dstAtSrc = qray::RestirIsUsable(cur) ? EvalCornerLightUnoccTarget(cur.lightIndex) : 0.0f;
+        qray::RestirMerge(cur, nbr, srcAtDst, dstAtSrc, nextFloat());
+        const double misVal = qray::RestirIsUsable(cur)
+            ? double(qray::RestirWeight(cur)) * double(EvalCornerLightTrueTarget(cur.lightIndex))
+            : 0.0;
+        misSum += misVal;
+    }
+
+    const double mean = sum / double(trials);
+    return {
+        mean,
+        std::max(0.0, (sumSq / double(trials)) - mean * mean),
+        misSum / double(trials),
+    };
+}
+
+void TestOccludedCandidateCullingUnbiasedAndMonotonicVariance()
+{
+    constexpr int kTrials = 30000;
+    constexpr double kExactIntegral = 2.96;
+
+    const CornerRisStats blind4 = RunCornerRisExperiment(4u, 1u, false, kTrials);
+    const CornerRisStats blind64 = RunCornerRisExperiment(64u, 1u, false, kTrials);
+    CHECK(blind64.variance > blind4.variance * 1.5,
+          "blind unoccluded RIS baseline worsens variance from 4 (var=%.1f) to 64 (var=%.1f)",
+          blind4.variance, blind64.variance);
+
+    const CornerRisStats culled4 = RunCornerRisExperiment(4u, 1u, true, kTrials);
+    const CornerRisStats culled16 = RunCornerRisExperiment(16u, 2u, true, kTrials);
+    const CornerRisStats culled64 = RunCornerRisExperiment(64u, 4u, true, kTrials);
+
+    CHECK(std::fabs(culled4.mean - kExactIntegral) < 0.08 &&
+              std::fabs(culled16.mean - kExactIntegral) < 0.05 &&
+              std::fabs(culled64.mean - kExactIntegral) < 0.03,
+          "visibility-culled RIS + re-expression stays unbiased (m4=%.3f, m16=%.3f, m64=%.3f vs %.2f)",
+          culled4.mean, culled16.mean, culled64.mean, kExactIntegral);
+    CHECK(std::fabs(culled64.misMean - kExactIntegral) < 0.04,
+          "re-expressed Pairwise MIS after culling stays strictly unbiased (mis=%.3f vs %.2f)",
+          culled64.misMean, kExactIntegral);
+    CHECK(culled16.variance < culled4.variance * 0.65 &&
+              culled64.variance < culled4.variance * 0.25,
+          "variance decreases monotonically with M=4->16->64 (v4=%.2f -> v16=%.2f -> v64=%.2f)",
+          culled4.variance, culled16.variance, culled64.variance);
+}
+
 } // namespace
 
 int main()
@@ -662,6 +851,7 @@ int main()
     TestSunCandidateDefensiveMixUnbiased();
     TestUnoccludedMeanPartitionDropClamp();
     TestPackedSampleSeedAndMaskedAreaUnbiased();
+    TestOccludedCandidateCullingUnbiasedAndMonotonicVariance();
 
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -123,7 +123,7 @@ float q2RestirWeight(const ShRestirReservoir reservoir)
     return reservoir.weightSum / (float(reservoir.sampleCount) * reservoir.selectedTarget);
 }
 
-void q2RestirAddSample(inout ShRestirReservoir reservoir, const uint lightIndex,
+bool q2RestirAddSample(inout ShRestirReservoir reservoir, const uint lightIndex,
                        float weight, float target, const float u)
 {
     if (!q2RestirIsFinite(weight) || weight < 0.0)
@@ -142,7 +142,10 @@ void q2RestirAddSample(inout ShRestirReservoir reservoir, const uint lightIndex,
     {
         reservoir.lightIndex = lightIndex;
         reservoir.selectedTarget = target;
+        return true;
     }
+
+    return false;
 }
 
 // Combines a local-light canonical reservoir with a deterministic directional sun candidate using
