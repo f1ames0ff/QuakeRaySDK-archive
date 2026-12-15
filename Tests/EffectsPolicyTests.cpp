@@ -65,7 +65,7 @@ void TestDefaultEffectsSettings()
     ExpectTrue(d.bloomQuality == 2, "default bloom quality");
     ExpectNear(d.dofNear, 1.0f, 1e-5f, "default dof near");
     ExpectTrue(d.tonemapType == int(QR_TONEMAP_MODE_Q2RTX), "default tonemap is Q2RTX (Filmic Reinhard)");
-    ExpectTrue(int(QR_DEFAULT_TONEMAP_MODE) == int(QR_TONEMAP_MODE_Q2RTX), "default tonemap mode macro is Q2RTX");
+    ExpectTrue(d.tonemapType == int(QR_DEFAULT_TONEMAP_MODE), "default tonemap matches QR_DEFAULT_TONEMAP_MODE");
     ExpectNear(QR_DEFAULT_TONEMAP, 1.0f, 1e-5f, "default tonemap float macro is 1.0");
     ExpectStrEq(QR_DEFAULT_TONEMAP_STR, "1", "default tonemap string macro is 1");
 
