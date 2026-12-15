@@ -314,42 +314,32 @@ Light types use the color and area conventions in
 lights relevant to the current frame after `qrStartFrame`. Deferred batching is
 an optional optimization for hosts with parallel scene producers.
 
-### Clusters, world visibility and world-light faces
+### Sky visibility, LightGrid diagnostics, and local irradiance volumes
 
 | Function | Purpose |
 |---|---|
-| `qrUploadWorldLights` | Upload cluster bounds, flags, optional PVS tables, sky visibility and emissive world faces. |
-| `qrUploadClusterLightSources` | Convenience call: process the complete cluster light-source set synchronously. |
-| `qrBeginClusterLightSources` | Start the sliced cluster-light pipeline for a host-managed task graph. |
-| `qrRunClusterLightSourceSlice` | Process one source-top-up slice. |
-| `qrFinishClusterLightSources` | Merge source slices and prepare list publication. |
-| `qrRunClusterListPublishSlice` | Publish one slice of the cluster lists. |
-| `qrCommitClusterListPublication` | Commit the published cluster lists for rendering. |
-| `qrGetClusterLightStats` | Read cluster build/publication counters and timings. |
-| `qrGetClusterLightGrants` | Read how many clusters each frame light was granted or denied. |
-| `qrGetClusterLightList` | Inspect one cluster's fast light list. |
-| `qrGetClusterLightTail` | Inspect the statistical overflow tail of one cluster. |
+| `qrUploadClusterSkyVisibility` | Upload optional 1-shifted per-cluster sky-visibility bitset (`<= 8191` clusters; omitted/null defaults all clusters sky-visible). |
+| `qrSetLightGridReachOverrides` | Override auto-estimated GPU LightGrid culling reaches per light `uniqueID`. |
+| `qrGenerateLocalLightVolumes` | Auto-generate `QrLightVolumeLocal` room AABBs from cluster bounds (or scene bounds). |
 | `qrGetLightGridStats` | Inspect CPU light-grid oracle counts and cascade cell saturation statistics. |
 | `qrGetLightGridList` | Inspect the CPU light-grid light IDs resolved for a metric world position. |
+| `qrGetLightGridTail` | Inspect the CPU light-grid tail reservoir entries resolved for a metric world position. |
 
 Hierarchy:
 
 ```text
-qrUploadWorldLights
-  -> one cluster-light source update per frame/when lights change
-  -> qrDrawFrame
+per-frame lights (directional / spherical / spot / polygonal / DTAL)
+  -> optional qrUploadClusterSkyVisibility / qrSetLightGridReachOverrides
+  -> qrDrawFrame (GPU LightGrid + Direct ReSTIR + Wave 3 GI)
 ```
 
-`qrUploadClusterLightSources` is the simple path. Hosts that already run a
-task graph can use the begin/slice/finish/publish/commit sequence directly.
-Cluster IDs and PVS bytes are topology, not spatial units. Omitting both PVS
-tables requests the SDK's all-visible fallback.
-
-World-light vertices and cluster topology are persistent scene state. An
-ordinary host uploads the complete light set relevant to the current frame
-after `qrStartFrame`; stable light `uniqueID` values let diagnostics and
-cluster grant queries identify those submissions. The SDK does not parse the
-host's entity or map format.
+Lights are evaluated on the GPU by the host-independent cascaded LightGrid and
+Direct ReSTIR passes. Cluster sky-visibility bits are topology, not spatial
+units; omitting `qrUploadClusterSkyVisibility` requests the SDK's all-sky-visible
+fallback (`0xFF`). Stable light `uniqueID` values across frames preserve temporal
+ReSTIR remapping (`prevToCur`) and prevent `DirtyLightPolicy` cache thrashing,
+and allow `qrSetLightGridReachOverrides` and LightGrid diagnostics to identify
+lights. The SDK does not parse the host's entity or map format.
 
 ### Frame lifecycle, fog and global availability
 
